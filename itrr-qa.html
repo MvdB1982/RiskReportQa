@@ -588,10 +588,8 @@ const QA_LINES = {
   Completeness: [['metrics', 'Metrics'],
     ['local', 'Local risk scores'], ['net', 'Net risk scores'], ['dependency', 'Dependencies'], ['ecf', 'ECF scores']],
   Consistency: [['agree', 'Reported colour equals calculated'], ['controls', 'Control counts add up']],
-  'Equals the local score, from reported colours': METHODS.map(([id, label]) => [id, label]),
-  'Equals the net score': NET_METHODS.map(([id, label]) => [id, label]),
-  'Equals the ECF score': ECF_METHODS.map(([id, label]) => [id, label]),
 };
+const SCORES = [['Local risk score', METHODS], ['Net risk score', NET_METHODS], ['ECF score', ECF_METHODS]];
 const FIELDS = { share: ['na', 'bad', 'good'], count: ['count'], percent: ['percent'], choice: ['percent'] };
 
 // QA and Management only look at the entities ticked Ready on Overview
@@ -606,7 +604,7 @@ function readyNote() {
 // Every item that can be filled in or checked: what[line] = [{ p, r, ok, name, diff }]
 // diff, on method lines: steps the reported score is above (+) or below (-) what the method gives
 function qaItems() {
-  const what = Object.fromEntries([...Object.values(QA_LINES).flat().map(([id]) => id), 'numbers'].map(id => [id, []]));
+  const what = Object.fromEntries([...[...Object.values(QA_LINES), ...SCORES.map(([, methods]) => methods)].flat().map(([id]) => id), 'numbers'].map(id => [id, []]));
   for (const [p] of readyEntities()) {
     const ecf = doc.ecf[p];
     what.ecf.push({ p, ok: !!ecf, name: 'ECF score' });
@@ -679,11 +677,6 @@ function lineTable(items, perRisk) {
 }
 
 function qaDetail(line, title, items) {
-  const score = { m: 'Local risk score', n: 'Net risk score', e: 'ECF score' }[/^[mne]\d$/.test(line) ? line[0] : ''];
-  if (score) {   // a method line
-    return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${score}, ${title}` }),
-      lineTable(items, line[0] !== 'e'), el('p', { className: 'hint', textContent: LINE_HINT }));
-  }
   const perRisk = !line.startsWith('e');   // ECF lines have one item per entity
   const risks = perRisk ? Object.entries(doc.risks) : [[undefined, 'ECF score']];
   const rows = readyEntities().map(([p, name]) => {
@@ -713,13 +706,13 @@ function ranked(what, methods) {
 
 // The conclusion: per score the method closest to what was reported. Most the same; at a tie the smallest average difference
 function bestFit(what) {
-  const chosen = [];   // per score the method the entities are held against: at a tie the first one
+  const chosen = [];   // per score all methods and which fit best
   const head = ['Score', 'Best fit', 'Same', 'Reported higher risk', 'Reported lower risk', 'Average difference'];
-  const rows = [['Local risk score', METHODS], ['Net risk score', NET_METHODS], ['ECF score', ECF_METHODS]].flatMap(([score, methods]) => {
+  const rows = SCORES.flatMap(([score, methods]) => {
     const found = ranked(what, methods), [first] = found;
-    chosen.push({ score, ...first, tie: found.filter(f => f.same === first.same && f.distance === first.distance).length > 1 });
-    if (!first.items.length) return [el('tr', {}, el('td', { textContent: score }), el('td', { colSpan: 5, textContent: 'Nothing to compare yet' }))];
-    const best = found.filter(f => f.same === first.same && f.distance === first.distance);
+    const best = first.items.length ? found.filter(f => f.same === first.same && f.distance === first.distance) : [];
+    chosen.push({ score, found: methods.map(([id]) => found.find(f => f.id === id)), best: best.map(f => f.id) });
+    if (!best.length) return [el('tr', {}, el('td', { textContent: score }), el('td', { colSpan: 5, textContent: 'Nothing to compare yet' }))];
     return best.map(f => {
       const tr = el('tr', {}, el('td', { textContent: score }), el('td', { textContent: f.label + (best.length > 1 ? ' (tie)' : '') }),
         [`${percent(f.items)} (${f.same} of ${f.items.length})`,
@@ -734,18 +727,21 @@ function bestFit(what) {
     el('p', { className: 'hint', textContent: 'Best fit: the most scores the same as reported; at a tie, the smallest average difference. The three methods are compared on the scores all of them can calculate.' })), deviations(chosen)];
 }
 
-// Which entities deviate from the best fitting method, one score at a time
-let qaScore = 0;
+// Which entities deviate from a method: one score and one method at a time
+let qaScore = 0, qaMethod = null;   // null: the best fit
 function deviations(chosen) {
-  const c = chosen[qaScore];
-  return el('section', { id: 'qa-deviate' }, el('h2', { textContent: 'Entities that deviate from the best fit' }),
-    el('nav', {}, chosen.map(({ score }, i) => {
-      const button = el('button', { textContent: score, className: i === qaScore ? 'on' : '', onclick: () => { qaScore = i; render(); } });
-      button.dataset.score = i;
-      return button;
-    })),
-    el('p', { className: 'hint', textContent: c.items.length ? `Against ${c.label}${c.tie ? ' (tie)' : ''}.` : 'Nothing to compare yet.' }),
-    lineTable(c.items, qaScore !== 2),
+  const { found, best } = chosen[qaScore];
+  const shown = found.find(f => f.id === qaMethod) ?? found.find(f => f.id === best[0]) ?? found[0];
+  const button = (textContent, on, key, value, choose) => {
+    const node = el('button', { textContent, className: on ? 'on' : '', onclick: () => { choose(); render(); } });
+    node.dataset[key] = value;
+    return node;
+  };
+  return el('section', { id: 'qa-deviate' }, el('h2', { textContent: 'Entities that deviate from a method' }),
+    el('nav', {}, chosen.map(({ score }, i) => button(score, i === qaScore, 'score', i, () => { qaScore = i; qaMethod = null; }))),
+    el('nav', {}, found.map(f => button(`${f.label} · ${percent(f.items)}${best.includes(f.id) ? ' ★' : ''}`, f === shown, 'method', f.id, () => { qaMethod = f.id; }))),
+    el('p', { className: 'hint', textContent: shown.items.length ? 'The percentage is the share of scores in line with the method; ★ is the best fit.' : 'Nothing to compare yet.' }),
+    lineTable(shown.items, qaScore !== 2),
     el('p', { className: 'hint', textContent: LINE_HINT }));
 }
 
@@ -754,10 +750,8 @@ function qaView() {
   const entities = readyEntities();
   if (!entities.length) return [readyNote()];
   const what = qaItems();
-  const perEntity = group => group.startsWith('Equals');   // the method groups also show the deviations and each entity
   const body = Object.entries(QA_LINES).flatMap(([group, lines]) => [
-    el('tr', {}, [group, { Completeness: 'Filled in', Consistency: 'OK' }[group] ?? 'Same', 'Out of', '', ...(perEntity(group) ? ['Reported higher risk', 'Reported lower risk', ...entities.map(([, name]) => name)] : [])]
-      .map(textContent => el('th', { textContent }))),
+    el('tr', {}, [group, group === 'Completeness' ? 'Filled in' : 'OK', 'Out of', ''].map(textContent => el('th', { textContent }))),
     ...lines.map(([id, label]) => {
       const items = what[id];
       const bar = el('span', { className: 'bar' }, el('span'));
@@ -765,11 +759,7 @@ function qaView() {
       const button = el('button', { textContent: label, className: qaLine === id ? 'on' : '', onclick: () => { qaLine = id; render(); } });
       const tr = el('tr', {}, el('td', {}, button),
         el('td', { className: 'link', textContent: count(items) }), el('td', { className: 'link', textContent: items.length }),
-        el('td', {}, bar, ` ${percent(items)}`),
-        perEntity(group) ? [
-          ...[1, -1].map(side => el('td', { className: 'link', textContent: items.filter(i => Math.sign(i.diff) === side).length })),
-          ...entities.map(([p]) => shareCell(items.filter(i => i.p === p))),
-        ] : null);
+        el('td', {}, bar, ` ${percent(items)}`));
       tr.dataset.line = id;
       return tr;
     }),
