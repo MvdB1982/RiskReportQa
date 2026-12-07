@@ -241,11 +241,11 @@ function setCell(r, p, key, value) {   // undefined removes it; empty rows and r
 /* ---------- roll-up: metric colours to one risk colour ---------- */
 // [id, name, in one sentence, how it is calculated, result of the example]
 const METHODS = [
-  ['m1', 'Method 1: weighted average', 'What matters most weighs most: by default the controls, and the score is never better than they are.',
+  ['m1', 'Method 1: weighted', 'What matters most weighs most: by default the controls, and the score is never better than they are.',
     'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the metrics, each as often as its weight; a half rounds to the worse colour. If a metric marked "never better than" is worse than the result, take its colour.', 'Yellow'],
   ['m2', 'Method 2: average', 'Every metric is an equally important signal.',
     'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the metrics, each counting once; a half rounds to the worse colour.', 'Amber'],
-  ['m3', 'Method 3: worst metric wins', 'One bad signal is enough.',
+  ['m3', 'Method 3: strict', 'One bad signal is enough.',
     'Take the worst colour of all metrics.', 'Red'],
 ];
 const METHODS_EXAMPLE = 'control effectiveness Green (weight 2, never better than), issues Red, risk acceptances Amber';
@@ -254,8 +254,10 @@ function leadingMetric() {
   const all = Object.entries(doc.metrics);
   return (all.find(([, m]) => isControls(m)) ?? all.find(([, m]) => /control effect/i.test(m.name)) ?? ['M1'])[0];
 }
-// Weight in method 1 of a metric (local score) or a risk (ECF); floor: the result is never better than it
-const weightOf = id => doc.weights[id] ?? (id === leadingMetric() ? { weight: 2, floor: 'yes' } : { weight: 1 });
+// Weight in method 1 of a metric (local score), a dependency level (net score) or a risk (ECF); floor: never better than it
+const LEVEL_WEIGHTS = { high: { weight: 3, floor: 'yes' }, medium: { weight: 2 }, low: { weight: 1 } };
+const OWN_WEIGHT = 3;   // the weight of the own local score in the net score
+const weightOf = id => doc.weights[id] ?? LEVEL_WEIGHTS[id] ?? (id === leadingMetric() ? { weight: 2, floor: 'yes' } : { weight: 1 });
 // Each method is worked out twice: from the calculated colours, and from the reported ones (calculated where none is reported)
 const BASES = [['calculated', 'calculated colours'], ['reported', 'reported colours']];
 // The colour each method gives on one basis. Empty: nothing to go on
@@ -277,37 +279,34 @@ function combine(found, methods) {
 }
 
 /* ---------- net score: local score, dependencies and SSC scores to one colour ---------- */
-// All three: the worst of the local score and the SSC scores that count, so a dependency never lowers the risk
+// The same three methods as for the local score, on the own local score and the SSC scores depended on
 const NET_METHODS = [
-  ['n1', 'Method 1: High only', 'If you rely heavily on an SSC, its risk is also yours.',
-    'The worst of the local score and the net score of every SSC with a High dependency. Medium and Low do not count.', 'Yellow'],
-  ['n2', 'Method 2: by level', 'The more you rely on an SSC, the more of its risk you carry.',
-    'The worst of the local score, the net score of an SSC with a High dependency, and one step better than the net score of an SSC with a Medium dependency. Low does not count.', 'Amber'],
-  ['n3', 'Method 3: any dependency', 'The weakest link counts, however small the reliance.',
-    'The worst of the local score and the net score of every SSC with a High, Medium or Low dependency.', 'Red'],
+  ['n1', 'Method 1: weighted', 'The more you rely on an SSC, the more its score weighs.',
+    'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average your local score (weight 3) and the net score of every SSC you depend on (weight by dependency level); a half rounds to the worse colour. Never better than your local score, nor than an SSC whose level is marked "never better than".', 'Yellow'],
+  ['n2', 'Method 2: average', 'Your own score and every SSC you depend on count equally.',
+    'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average your local score and the net score of every SSC you depend on, each once; a half rounds to the worse colour. Never better than your local score.', 'Amber'],
+  ['n3', 'Method 3: strict', 'The weakest link counts, however small the reliance.',
+    'The worst of your local score and the net score of every SSC you depend on.', 'Red'],
 ];
-const NET_EXAMPLE = 'local score Green, High dependency on an SSC scoring Yellow, Medium dependency on an SSC scoring Red';
-// The colour each method gives. Empty: a score the method needs is missing
+const NET_EXAMPLE = 'local score Green, Medium dependency on an SSC scoring Red';
+// The colour each method gives. Empty: the local score or the score of an SSC depended on is missing
 function netMethods(r, p) {
   const step = colour => 'GYAR'.indexOf(colour ?? '-');
-  const scores = level => SSCS.filter(role => role !== roleOf(p) && doc.ssc[role] && doc.dependency[r]?.[p]?.[role] === level)
-    .map(role => step(netOf(r, doc.ssc[role])));
-  const local = step(scoreOf(r, p)), high = scores('high'), medium = scores('medium'), low = scores('low');
-  const worst = list => list.every(n => n >= 0) ? 'GYAR'[Math.max(...list)] : undefined;
-  return {
-    n1: worst([local, ...high]),
-    n2: worst([local, ...high, ...medium.map(n => n > 0 ? n - 1 : n)]),
-    n3: worst([local, ...high, ...medium, ...low]),
-  };
+  const local = step(scoreOf(r, p));
+  const found = [{ n: local, weight: OWN_WEIGHT }, ...SSCS.filter(role => role !== roleOf(p) && doc.ssc[role] && doc.dependency[r]?.[p]?.[role])
+    .map(role => ({ n: step(netOf(r, doc.ssc[role])), ...weightOf(doc.dependency[r][p][role]) }))];
+  if (found.some(f => f.n < 0)) return {};
+  // a dependency can add risk, never lower it
+  return Object.fromEntries(Object.entries(combine(found, NET_METHODS)).map(([id, colour]) => [id, 'GYAR'[Math.max(local, step(colour))]]));
 }
 
 /* ---------- ECF: the net risk scores of one entity to one colour ---------- */
 const ECF_METHODS = [
-  ['e1', 'Method 1: weighted average', 'Key risks weigh more, and ECF can be kept from being better than them.',
+  ['e1', 'Method 1: weighted', 'Key risks weigh more, and ECF can be kept from being better than them.',
     'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the net risk scores, each as often as its weight; a half rounds to the worse colour. If a risk marked "never better than" is worse than the result, take its colour.', 'Yellow'],
   ['e2', 'Method 2: average', 'Every risk is equally important.',
     'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the net risk scores, each risk once; a half rounds to the worse colour.', 'Amber'],
-  ['e3', 'Method 3: worst risk wins', 'One bad risk is enough.',
+  ['e3', 'Method 3: strict', 'One bad risk is enough.',
     'Take the worst net risk score of all risks.', 'Red'],
 ];
 const ECF_EXAMPLE = 'a first risk Green (weight 2, never better than), a second risk Red, a third risk Amber';
@@ -583,7 +582,7 @@ function entityView() {
     el('table', { id: 'summary' }, el('tr', {}, head.map(textContent => el('th', { textContent })),
       own === 'SSC1' ? null : NET_METHODS.map(([, textContent, title]) => el('th', { textContent, title }))), rows),
     el('p', { className: 'hint', textContent: 'Choose the dependencies and the net risk score here; the scores are filled in under Fill in. A dependency of - means none or unknown. In the method columns, ✓ marks a result equal to the net risk score; the methods are explained below.' }),
-    own === 'SSC1' ? null : explain('The dependency methods', NET_METHODS, NET_EXAMPLE),
+    own === 'SSC1' ? null : explain('The dependency methods', withWeights(NET_METHODS, DEPENDENCY), NET_EXAMPLE),
     el('section', { id: 'net-all' }, el('h2', { textContent: 'Net risk score, all entities' }),
       el('table', {}, el('tr', {}, el('th', { textContent: 'Risk' }), entities.map(([, name]) => el('th', { textContent: name }))),
         risks.map(([r, name]) => {
@@ -1008,8 +1007,8 @@ function linkSection() {
     el('table', {}, el('tr', {}, el('th', { textContent: 'Risk' }), metrics.map(([m, metric]) => label('th', m, metric.name))), rows));
 }
 
-// Weights for method 1: of the metrics (local score) or of the risks (ECF)
-function weightSection(title, what, items) {
+// Weights for method 1: of the metrics (local score), the dependency levels (net score) or the risks (ECF)
+function weightSection(title, what, items, hint = `Weight 2 counts twice. Never better than: if that ${what} is worse than the average, its colour is the result.`) {
   if (!items.length) return null;
   const set = (id, change) => {
     const next = { ...weightOf(id), ...change };
@@ -1029,7 +1028,7 @@ function weightSection(title, what, items) {
     return el('tr', {}, label, el('td', { className: 'link' }, weight), el('td', { className: 'link' }, floor));
   });
   return el('section', {}, el('h2', { textContent: title }),
-    el('p', { className: 'hint', textContent: `Weight 2 counts twice. Never better than: if that ${what} is worse than the average, its colour is the result.` }),
+    el('p', { className: 'hint', textContent: hint }),
     el('table', {}, el('tr', {}, [what[0].toUpperCase() + what.slice(1), 'Weight', 'Never better than'].map(textContent => el('th', { textContent }))), rows));
 }
 
@@ -1050,6 +1049,8 @@ function setupView() {
     metricsSection(),
     linkSection(),
     weightSection('Weighted average of the local risk score (method 1)', 'metric', Object.entries(doc.metrics).map(([id, m]) => [id, m.name])),
+    weightSection('Weighted average of the net risk score (method 1)', 'dependency', Object.entries(DEPENDENCY),
+      `Your own local score has weight ${OWN_WEIGHT}, and the net score is never better than it. Never better than: if an SSC you depend on at that level is worse than the average, its colour is the result.`),
     weightSection('Weighted average of the ECF score (method 1)', 'risk', Object.entries(doc.risks)),
   ];
 }
