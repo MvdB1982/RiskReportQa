@@ -660,7 +660,30 @@ function shareCell(items) {
   return td;
 }
 
+// Per entity how many are not in line with a method, and per risk whether scored higher (red) or lower (green)
+const LINE_HINT = 'Higher (red): scored as a higher risk than the method gives, so stricter. Lower (green): scored as a lower risk, so more optimistic. ✓ is in line, – nothing to compare. Hover a cell for the colours.';
+function lineTable(items, perRisk) {
+  const columns = perRisk ? Object.entries(doc.risks) : [[undefined, 'ECF score']];
+  const rows = readyEntities().map(([p, name]) => {
+    const own = items.filter(i => i.p === p);
+    const tr = el('tr', {}, el('td', { textContent: name }), el('td', { className: 'link', textContent: own.length ? own.length - count(own) : '–' }),
+      columns.map(([r]) => {
+        const item = own.find(i => i.r === r);
+        const [colour, text] = !item ? ['none', '–'] : item.diff > 0 ? ['R', 'Higher'] : item.diff < 0 ? ['G', 'Lower'] : ['', '✓'];
+        return el('td', { className: 'link ' + colour, textContent: text, title: item && !item.ok ? item.name : '' });
+      }));
+    tr.dataset.entity = p;
+    return tr;
+  });
+  return el('table', {}, el('tr', {}, ['Entity', 'Not in line', ...columns.map(([, name]) => name)].map(textContent => el('th', { textContent }))), rows);
+}
+
 function qaDetail(line, title, items) {
+  const score = { m: 'Local risk score', n: 'Net risk score', e: 'ECF score' }[/^[mne]\d$/.test(line) ? line[0] : ''];
+  if (score) {   // a method line
+    return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${score}, ${title}` }),
+      lineTable(items, line[0] !== 'e'), el('p', { className: 'hint', textContent: LINE_HINT }));
+  }
   const perRisk = !line.startsWith('e');   // ECF lines have one item per entity
   const risks = perRisk ? Object.entries(doc.risks) : [[undefined, 'ECF score']];
   const rows = readyEntities().map(([p, name]) => {
@@ -711,23 +734,19 @@ function bestFit(what) {
     el('p', { className: 'hint', textContent: 'Best fit: the most scores the same as reported; at a tie, the smallest average difference. The three methods are compared on the scores all of them can calculate.' })), deviations(chosen)];
 }
 
-// Which entities deviate from the best fitting method; the tooltip says where
+// Which entities deviate from the best fitting method, one score at a time
+let qaScore = 0;
 function deviations(chosen) {
-  const head = ['Entity', ...chosen.map(c => c.items.length ? `${c.score}, against ${c.label}${c.tie ? ' (tie)' : ''}` : c.score)];
-  const rows = readyEntities().map(([p, name]) => {
-    const tr = el('tr', {}, el('td', { textContent: name }), chosen.map(c => {
-      const items = c.items.filter(i => i.p === p), off = items.filter(i => !i.ok);
-      const td = el('td', { className: 'link', textContent: items.length ? off.length : '–' });
-      if (off.length) td.style.background = `rgba(37, 99, 235, ${(off.length / items.length * 0.3).toFixed(2)})`;
-      td.title = off.map(i => (i.r ? `${doc.risks[i.r]}: ` : '') + i.name).join('\n');
-      return td;
-    }));
-    tr.dataset.entity = p;
-    return tr;
-  });
+  const c = chosen[qaScore];
   return el('section', { id: 'qa-deviate' }, el('h2', { textContent: 'Entities that deviate from the best fit' }),
-    el('table', {}, el('tr', {}, head.map(textContent => el('th', { textContent }))), rows),
-    el('p', { className: 'hint', textContent: 'The number of scores that deviate; – means nothing to compare. Hover a cell to see where, and what was reported.' }));
+    el('nav', {}, chosen.map(({ score }, i) => {
+      const button = el('button', { textContent: score, className: i === qaScore ? 'on' : '', onclick: () => { qaScore = i; render(); } });
+      button.dataset.score = i;
+      return button;
+    })),
+    el('p', { className: 'hint', textContent: c.items.length ? `Against ${c.label}${c.tie ? ' (tie)' : ''}.` : 'Nothing to compare yet.' }),
+    lineTable(c.items, qaScore !== 2),
+    el('p', { className: 'hint', textContent: LINE_HINT }));
 }
 
 let qaLine = 'metrics';
