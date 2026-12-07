@@ -652,6 +652,55 @@ function qaDetail(line, title, items) {
     el('p', { className: 'hint', textContent: 'Hover over a cell to see which ones are not.' }));
 }
 
+// The conclusion: per score the method closest to what was reported. Most the same; at a tie the smallest average difference
+function bestFit(what) {
+  const chosen = [];   // per score the method the entities are held against: at a tie the first one
+  const head = ['Score', 'Best fit', 'Same', 'Reported higher risk', 'Reported lower risk', 'Average difference'];
+  const rows = [['Local risk score', METHODS], ['Net risk score', NET_METHODS], ['ECF score', ECF_METHODS]].flatMap(([score, methods]) => {
+    const key = i => `${i.p} ${i.r}`;
+    const sets = methods.map(([id]) => new Set(what[id].map(key)));   // compare only where all three give a result
+    const found = methods.map(([id, label]) => {
+      const items = what[id].filter(i => sets.every(set => set.has(key(i))));
+      return { id, label, items, same: count(items), distance: items.reduce((sum, i) => sum + Math.abs(i.diff), 0) };
+    }).sort((a, b) => b.same - a.same || a.distance - b.distance);
+    const [first] = found;
+    chosen.push({ score, ...first, tie: found.filter(f => f.same === first.same && f.distance === first.distance).length > 1 });
+    if (!first.items.length) return [el('tr', {}, el('td', { textContent: score }), el('td', { colSpan: 5, textContent: 'Nothing to compare yet' }))];
+    const best = found.filter(f => f.same === first.same && f.distance === first.distance);
+    return best.map(f => {
+      const tr = el('tr', {}, el('td', { textContent: score }), el('td', { textContent: f.label + (best.length > 1 ? ' (tie)' : '') }),
+        [`${percent(f.items)} (${f.same} of ${f.items.length})`,
+          ...[1, -1].map(side => f.items.filter(i => Math.sign(i.diff) === side).length),
+          `${(f.distance / f.items.length).toFixed(1)} colour steps`].map(textContent => el('td', { className: 'link', textContent })));
+      tr.dataset.best = f.id;
+      return tr;
+    });
+  });
+  return [el('section', { id: 'qa-best' }, el('h2', { textContent: 'Conclusion: which method fits current practice best' }),
+    el('table', {}, el('tr', {}, head.map(textContent => el('th', { textContent }))), rows),
+    el('p', { className: 'hint', textContent: 'Best fit: the most scores the same as reported; at a tie, the smallest average difference. The three methods are compared on the scores all of them can calculate.' })), deviations(chosen)];
+}
+
+// Which entities deviate from the best fitting method; the tooltip says where
+function deviations(chosen) {
+  const head = ['Entity', ...chosen.map(c => c.items.length ? `${c.score}, against ${c.label}${c.tie ? ' (tie)' : ''}` : c.score)];
+  const rows = Object.entries(doc.entities).map(([p, name]) => {
+    const tr = el('tr', {}, el('td', { textContent: name }), chosen.map(c => {
+      const items = c.items.filter(i => i.p === p), off = items.filter(i => !i.ok), higher = off.filter(i => i.diff > 0).length;
+      const td = el('td', { className: 'link', textContent: !items.length ? '–' : !off.length ? `none of ${items.length}`
+        : `${off.length} of ${items.length} (${higher} higher, ${off.length - higher} lower)` });
+      if (off.length) td.style.background = `rgba(37, 99, 235, ${(off.length / items.length * 0.3).toFixed(2)})`;
+      td.title = off.map(i => (i.r ? `${doc.risks[i.r]}: ` : '') + i.name).join('\n');
+      return td;
+    }));
+    tr.dataset.entity = p;
+    return tr;
+  });
+  return el('section', { id: 'qa-deviate' }, el('h2', { textContent: 'Entities that deviate from the best fit' }),
+    el('table', {}, el('tr', {}, head.map(textContent => el('th', { textContent }))), rows),
+    el('p', { className: 'hint', textContent: 'Higher or lower: the reported score is a higher or lower risk than the method gives. Darker is a larger share deviating; hover a cell to see where.' }));
+}
+
 let qaLine = 'metrics';
 function qaView() {
   const what = qaItems();
@@ -678,6 +727,7 @@ function qaView() {
   ]);
   const title = Object.values(QA_LINES).flat().find(([id]) => id === qaLine)[1];
   return [
+    ...bestFit(what),
     el('section', { id: 'qa-summary' }, el('table', {}, body),
       el('p', { className: 'hint', textContent: 'Click a line for the layer below it. A dependency of - (none or unknown) counts as not filled in.' })),
     qaDetail(qaLine, title[0].toUpperCase() + title.slice(1), what[qaLine]),
