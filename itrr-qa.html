@@ -130,6 +130,7 @@ const newDoc = () => ({
   controls: {},   // controls[risk] = how many controls are linked to it
   followSsc1: {},   // followSsc1[risk] = 'yes': the local score of every entity is that of SSC1
   ecfDouble: {},   // ecfDouble[risk] = 'yes': counts double in ECF method 1
+  ready: {},   // ready[entity] = 'yes': filled in (ticked on Overview), so it counts on QA and Management
   unlinked: {},   // unlinked[risk] = the metrics that do not apply to it; everything else is linked
 });
 
@@ -154,6 +155,8 @@ function check(d) {
   need(isMap(d.followSsc1), '"followSsc1" is invalid.');
   d.ecfDouble ??= {};
   need(isMap(d.ecfDouble), '"ecfDouble" is invalid.');
+  d.ready ??= {};
+  need(isMap(d.ready), '"ready" is invalid.');
   d.unlinked ??= {};   // a file from before metrics could be unlinked
   need(isMap(d.unlinked) && Object.values(d.unlinked).every(Array.isArray), '"unlinked" is invalid.');
   for (const k of ['metrics', 'risks', 'entities', 'values']) need(isMap(d[k]), `"${k}" is missing.`);
@@ -271,11 +274,11 @@ function combine(found, methods) {
 /* ---------- net score: local score, dependencies and SSC scores to one colour ---------- */
 // All three: the worst of the local score and the SSC scores that count, so a dependency never lowers the risk
 const NET_METHODS = [
-  ['n1', 'Method A: High only', 'If you rely heavily on an SSC, its risk is also yours.',
+  ['n1', 'Method 1: High only', 'If you rely heavily on an SSC, its risk is also yours.',
     'The worst of the local score and the net score of every SSC with a High dependency. Medium and Low do not count.', 'Yellow'],
-  ['n2', 'Method B: by level', 'The more you rely on an SSC, the more of its risk you carry.',
+  ['n2', 'Method 2: by level', 'The more you rely on an SSC, the more of its risk you carry.',
     'The worst of the local score, the net score of an SSC with a High dependency, and one step better than the net score of an SSC with a Medium dependency. Low does not count.', 'Amber'],
-  ['n3', 'Method C: any dependency', 'The weakest link counts, however small the reliance.',
+  ['n3', 'Method 3: any dependency', 'The weakest link counts, however small the reliance.',
     'The worst of the local score and the net score of every SSC with a High, Medium or Low dependency.', 'Red'],
 ];
 const NET_EXAMPLE = 'local score Green, High dependency on an SSC scoring Yellow, Medium dependency on an SSC scoring Red';
@@ -295,11 +298,11 @@ function netMethods(r, p) {
 
 /* ---------- ECF: the net risk scores of one entity to one colour ---------- */
 const ECF_METHODS = [
-  ['e1', 'ECF method 1: weighted average', 'Key risks matter most: they count double, and ECF is never better than they are.',
+  ['e1', 'Method 1: weighted average', 'Key risks matter most: they count double, and ECF is never better than they are.',
     'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the net risk scores, a risk ticked "Double in ECF" in Setup twice; a half rounds to the worse colour. If a ticked risk is worse than the result, take its colour.', 'Yellow'],
-  ['e2', 'ECF method 2: average', 'Every risk is equally important.',
+  ['e2', 'Method 2: average', 'Every risk is equally important.',
     'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the net risk scores, each risk once; a half rounds to the worse colour.', 'Amber'],
-  ['e3', 'ECF method 3: worst risk wins', 'One bad risk is enough.',
+  ['e3', 'Method 3: worst risk wins', 'One bad risk is enough.',
     'Take the worst net risk score of all risks.', 'Red'],
 ];
 const ECF_EXAMPLE = 'a ticked risk Green, a second risk Red, a third risk Amber';
@@ -512,6 +515,18 @@ function ecfRow(entities) {
   return tr;
 }
 
+// Under the ECF score: tick an entity when it is filled in; only those count on QA and Management
+function readyRow(entities) {
+  return el('tr', { className: 'ready' }, el('td', { textContent: 'Ready' }), entities.map(([p, name]) => {
+    const box = el('input', { type: 'checkbox', checked: !!doc.ready[p], title: `${name} is filled in`, onchange: () => {
+      if (box.checked) doc.ready[p] = 'yes'; else delete doc.ready[p];
+      status();
+    } });
+    box.dataset.ready = p;
+    return el('td', { className: 'link' }, box);
+  }));
+}
+
 // Above the ECF score: what each method gives per entity
 function ecfMethodRows(entities) {
   return ECF_METHODS.map(([id, label, why], i) => {
@@ -564,7 +579,7 @@ function entityView() {
           tr.dataset.risk = r;
           return tr;
         }),
-        ecfMethodRows(entities), ecfRow(entities))),
+        ecfMethodRows(entities), ecfRow(entities), readyRow(entities))),
     explain('The ECF methods', ECF_METHODS, ECF_EXAMPLE)];
 }
 
@@ -579,11 +594,20 @@ const QA_LINES = {
 };
 const FIELDS = { share: ['na', 'bad', 'good'], count: ['count'], percent: ['percent'], choice: ['percent'] };
 
+// QA and Management only look at the entities ticked Ready on Overview
+const readyEntities = () => Object.entries(doc.entities).filter(([p]) => doc.ready[p]);
+function readyNote() {
+  const ready = readyEntities();
+  return el('p', { id: 'ready-note', className: 'hint', textContent: ready.length
+    ? `Based on ${ready.length} of ${Object.keys(doc.entities).length} entities: those ticked Ready on Overview.`
+    : 'No entity is ticked Ready yet. On Overview, tick the entities that are filled in.' });
+}
+
 // Every item that can be filled in or checked: what[line] = [{ p, r, ok, name, diff }]
 // diff, on method lines: steps the reported score is above (+) or below (-) what the method gives
 function qaItems() {
   const what = Object.fromEntries([...Object.values(QA_LINES).flat().map(([id]) => id), 'numbers'].map(id => [id, []]));
-  for (const p of Object.keys(doc.entities)) {
+  for (const [p] of readyEntities()) {
     const ecf = doc.ecf[p];
     what.ecf.push({ p, ok: !!ecf, name: 'ECF score' });
     for (const [id, colour] of Object.entries(ecfRollUp(p))) {
@@ -639,7 +663,7 @@ function shareCell(items) {
 function qaDetail(line, title, items) {
   const perRisk = !line.startsWith('e');   // ECF lines have one item per entity
   const risks = perRisk ? Object.entries(doc.risks) : [[undefined, 'ECF score']];
-  const rows = Object.entries(doc.entities).map(([p, name]) => {
+  const rows = readyEntities().map(([p, name]) => {
     const own = items.filter(i => i.p === p);
     const tr = el('tr', {}, el('td', { textContent: name }), risks.map(([r]) => shareCell(own.filter(i => i.r === r))),
       el('td', { className: 'link', textContent: percent(own) }));
@@ -690,11 +714,10 @@ function bestFit(what) {
 // Which entities deviate from the best fitting method; the tooltip says where
 function deviations(chosen) {
   const head = ['Entity', ...chosen.map(c => c.items.length ? `${c.score}, against ${c.label}${c.tie ? ' (tie)' : ''}` : c.score)];
-  const rows = Object.entries(doc.entities).map(([p, name]) => {
+  const rows = readyEntities().map(([p, name]) => {
     const tr = el('tr', {}, el('td', { textContent: name }), chosen.map(c => {
-      const items = c.items.filter(i => i.p === p), off = items.filter(i => !i.ok), higher = off.filter(i => i.diff > 0).length;
-      const td = el('td', { className: 'link', textContent: !items.length ? '–' : !off.length ? `none of ${items.length}`
-        : `${off.length} of ${items.length} (${higher} higher, ${off.length - higher} lower)` });
+      const items = c.items.filter(i => i.p === p), off = items.filter(i => !i.ok);
+      const td = el('td', { className: 'link', textContent: items.length ? off.length : '–' });
       if (off.length) td.style.background = `rgba(37, 99, 235, ${(off.length / items.length * 0.3).toFixed(2)})`;
       td.title = off.map(i => (i.r ? `${doc.risks[i.r]}: ` : '') + i.name).join('\n');
       return td;
@@ -704,13 +727,14 @@ function deviations(chosen) {
   });
   return el('section', { id: 'qa-deviate' }, el('h2', { textContent: 'Entities that deviate from the best fit' }),
     el('table', {}, el('tr', {}, head.map(textContent => el('th', { textContent }))), rows),
-    el('p', { className: 'hint', textContent: 'Higher or lower: the reported score is a higher or lower risk than the method gives. Darker is a larger share deviating; hover a cell to see where.' }));
+    el('p', { className: 'hint', textContent: 'The number of scores that deviate; – means nothing to compare. Hover a cell to see where, and what was reported.' }));
 }
 
 let qaLine = 'metrics';
 function qaView() {
+  const entities = readyEntities();
+  if (!entities.length) return [readyNote()];
   const what = qaItems();
-  const entities = Object.entries(doc.entities);
   const perEntity = group => group.startsWith('Equals');   // the method groups also show the deviations and each entity
   const body = Object.entries(QA_LINES).flatMap(([group, lines]) => [
     el('tr', {}, [group, { Completeness: 'Filled in', Consistency: 'OK' }[group] ?? 'Same', 'Out of', '', ...(perEntity(group) ? ['Reported higher risk', 'Reported lower risk', ...entities.map(([, name]) => name)] : [])]
@@ -733,6 +757,7 @@ function qaView() {
   ]);
   const title = Object.values(QA_LINES).flat().find(([id]) => id === qaLine)[1];
   return [
+    readyNote(),
     ...bestFit(what),
     el('section', { id: 'qa-summary' }, el('table', {}, body),
       el('p', { className: 'hint', textContent: 'Click a line for the layer below it. A dependency of - (none or unknown) counts as not filled in.' })),
@@ -742,8 +767,9 @@ function qaView() {
 
 // For management: two figures per entity and in total
 function managementView() {
-  const entities = Object.entries(doc.entities);
-  if (!entities.length || !Object.keys(doc.risks).length) return [el('p', { textContent: 'Open your data file, or start by adding risks and entities in Setup.' })];
+  const entities = readyEntities();
+  if (!Object.keys(doc.entities).length || !Object.keys(doc.risks).length) return [el('p', { textContent: 'Open your data file, or start by adding risks and entities in Setup.' })];
+  if (!entities.length) return [readyNote()];
   const what = qaItems(), [common] = ranked(what, METHODS);
   const figure = items => {
     if (!items.length) return el('td', { textContent: '–' });
@@ -757,12 +783,12 @@ function managementView() {
     tr.dataset.entity = p ?? 'total';
     return tr;
   };
-  return [el('section', { id: 'management' }, el('h2', { textContent: 'Management summary' }),
+  return [el('section', { id: 'management' }, el('h2', { textContent: 'Management summary' }), readyNote(),
     el('table', {}, el('tr', {}, ['Entity', 'Based on data', 'Uniformity'].map(textContent => el('th', { textContent }))),
       entities.map(([p, name]) => row(name, p)), row('Total')),
     el('p', { className: 'hint', textContent: 'Based on data: the share of metrics with numbers filled in, not only a colour.' }),
     el('p', { className: 'hint', textContent: 'Uniformity: the share of local risk scores that equal what the common method gives'
-      + (common.items.length ? ` (${common.label}, the best fit over all entities).` : '.') }))];
+      + (common.items.length ? ` (${common.label}, the best fit over the ready entities).` : '.') }))];
 }
 
 const nextId = (map, prefix) => prefix + (Math.max(0, ...Object.keys(map).map(k => Number(k.slice(prefix.length)) || 0)) + 1);
@@ -977,6 +1003,7 @@ function setupView() {
       const role = roleOf(id);
       if (role) delete doc.ssc[role];
       delete doc.ecf[id];
+      delete doc.ready[id];
       for (const r of Object.keys(doc.dependency)) for (const s of SSCS) setDependency(r, id, s, '');
       for (const r of Object.keys(doc.values)) {
         delete doc.values[r][id];
