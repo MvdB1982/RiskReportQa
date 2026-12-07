@@ -64,6 +64,7 @@
   <button id="tab-overview">Overview</button>
   <button id="tab-fill">Fill in</button>
   <button id="tab-qa">QA</button>
+  <button id="tab-management">Management</button>
   <button id="tab-setup">Setup</button>
   <span id="file"></span>
   <button id="reopen" hidden></button>
@@ -581,7 +582,7 @@ const FIELDS = { share: ['na', 'bad', 'good'], count: ['count'], percent: ['perc
 // Every item that can be filled in or checked: what[line] = [{ p, r, ok, name, diff }]
 // diff, on method lines: steps the reported score is above (+) or below (-) what the method gives
 function qaItems() {
-  const what = Object.fromEntries(Object.values(QA_LINES).flat().map(([id]) => [id, []]));
+  const what = Object.fromEntries([...Object.values(QA_LINES).flat().map(([id]) => id), 'numbers'].map(id => [id, []]));
   for (const p of Object.keys(doc.entities)) {
     const ecf = doc.ecf[p];
     what.ecf.push({ p, ok: !!ecf, name: 'ECF score' });
@@ -595,6 +596,7 @@ function qaItems() {
         const value = rowOf(r, p)[mid] || {}, calculated = rate(metric, value)?.colour;
         const numbers = FIELDS[metric.kind].some(k => value[k] !== undefined);
         add('metrics', numbers || !!value.colour, metric.name);
+        add('numbers', numbers, metric.name);
         if (calculated && value.colour) add('agree', calculated === value.colour, metric.name);
         const total = doc.controls[r];
         if (isControls(metric) && total !== undefined && numbers) {
@@ -652,18 +654,22 @@ function qaDetail(line, title, items) {
     el('p', { className: 'hint', textContent: 'Hover over a cell to see which ones are not.' }));
 }
 
+// The three methods of one score against what was reported, best first: most the same, then the smallest difference
+function ranked(what, methods) {
+  const key = i => `${i.p} ${i.r}`;
+  const sets = methods.map(([id]) => new Set(what[id].map(key)));   // compare only where all three give a result
+  return methods.map(([id, label]) => {
+    const items = what[id].filter(i => sets.every(set => set.has(key(i))));
+    return { id, label, items, same: count(items), distance: items.reduce((sum, i) => sum + Math.abs(i.diff), 0) };
+  }).sort((a, b) => b.same - a.same || a.distance - b.distance);
+}
+
 // The conclusion: per score the method closest to what was reported. Most the same; at a tie the smallest average difference
 function bestFit(what) {
   const chosen = [];   // per score the method the entities are held against: at a tie the first one
   const head = ['Score', 'Best fit', 'Same', 'Reported higher risk', 'Reported lower risk', 'Average difference'];
   const rows = [['Local risk score', METHODS], ['Net risk score', NET_METHODS], ['ECF score', ECF_METHODS]].flatMap(([score, methods]) => {
-    const key = i => `${i.p} ${i.r}`;
-    const sets = methods.map(([id]) => new Set(what[id].map(key)));   // compare only where all three give a result
-    const found = methods.map(([id, label]) => {
-      const items = what[id].filter(i => sets.every(set => set.has(key(i))));
-      return { id, label, items, same: count(items), distance: items.reduce((sum, i) => sum + Math.abs(i.diff), 0) };
-    }).sort((a, b) => b.same - a.same || a.distance - b.distance);
-    const [first] = found;
+    const found = ranked(what, methods), [first] = found;
     chosen.push({ score, ...first, tie: found.filter(f => f.same === first.same && f.distance === first.distance).length > 1 });
     if (!first.items.length) return [el('tr', {}, el('td', { textContent: score }), el('td', { colSpan: 5, textContent: 'Nothing to compare yet' }))];
     const best = found.filter(f => f.same === first.same && f.distance === first.distance);
@@ -732,6 +738,31 @@ function qaView() {
       el('p', { className: 'hint', textContent: 'Click a line for the layer below it. A dependency of - (none or unknown) counts as not filled in.' })),
     qaDetail(qaLine, title[0].toUpperCase() + title.slice(1), what[qaLine]),
   ];
+}
+
+// For management: two figures per entity and in total
+function managementView() {
+  const entities = Object.entries(doc.entities);
+  if (!entities.length || !Object.keys(doc.risks).length) return [el('p', { textContent: 'Open your data file, or start by adding risks and entities in Setup.' })];
+  const what = qaItems(), [common] = ranked(what, METHODS);
+  const figure = items => {
+    if (!items.length) return el('td', { textContent: '–' });
+    const bar = el('span', { className: 'bar' }, el('span'));
+    bar.firstChild.style.width = percent(items);
+    return el('td', {}, bar, ` ${percent(items)} (${count(items)} of ${items.length})`);
+  };
+  const row = (name, p) => {
+    const tr = el('tr', { className: p ? '' : 'total' }, el('td', { textContent: name }),
+      [what.numbers, common.items].map(all => figure(p ? all.filter(i => i.p === p) : all)));
+    tr.dataset.entity = p ?? 'total';
+    return tr;
+  };
+  return [el('section', { id: 'management' }, el('h2', { textContent: 'Management summary' }),
+    el('table', {}, el('tr', {}, ['Entity', 'Based on data', 'Uniformity'].map(textContent => el('th', { textContent }))),
+      entities.map(([p, name]) => row(name, p)), row('Total')),
+    el('p', { className: 'hint', textContent: 'Based on data: the share of metrics with numbers filled in, not only a colour.' }),
+    el('p', { className: 'hint', textContent: 'Uniformity: the share of local risk scores that equal what the common method gives'
+      + (common.items.length ? ` (${common.label}, the best fit over all entities).` : '.') }))];
 }
 
 const nextId = (map, prefix) => prefix + (Math.max(0, ...Object.keys(map).map(k => Number(k.slice(prefix.length)) || 0)) + 1);
@@ -974,7 +1005,7 @@ function fit() {
 }
 
 function render() {
-  const views = { fill: fillView, overview: entityView, qa: qaView, setup: setupView };
+  const views = { fill: fillView, overview: entityView, qa: qaView, management: managementView, setup: setupView };
   byId('main').replaceChildren(...views[view]().filter(Boolean));
   for (const name of Object.keys(views)) byId(`tab-${name}`).className = view === name ? 'on' : '';
   if (view === 'fill') paintMethods();
@@ -1064,6 +1095,7 @@ byId('tab-fill').onclick = () => { view = 'fill'; render(); };
 byId('tab-setup').onclick = () => { view = 'setup'; render(); };
 byId('tab-overview').onclick = () => { view = 'overview'; render(); };
 byId('tab-qa').onclick = () => { view = 'qa'; render(); };
+byId('tab-management').onclick = () => { view = 'management'; render(); };
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
 });
