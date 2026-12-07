@@ -600,7 +600,7 @@ function entityView() {
 
 // QA in layers: totals first, then per entity and risk for the chosen line, then names in the tooltip
 const QA_LINES = {
-  Completeness: [['metrics', 'Metrics'],
+  Completeness: [['metrics', 'Metrics with data'], ['colours', 'Reported colours'],
     ['local', 'Local risk scores'], ['net', 'Net risk scores'], ['dependency', 'Dependencies'], ['ecf', 'ECF scores']],
   Consistency: [['agree', 'Reported colour equals calculated'], ['controls', 'Control counts add up']],
 };
@@ -619,7 +619,7 @@ function readyNote() {
 // Every item that can be filled in or checked: what[line] = [{ p, r, ok, name, diff }]
 // diff, on method lines: steps the reported score is above (+) or below (-) what the method gives
 function qaItems() {
-  const what = Object.fromEntries([...[...Object.values(QA_LINES), ...SCORES.map(([, methods]) => methods)].flat().map(([id]) => id), 'numbers'].map(id => [id, []]));
+  const what = Object.fromEntries([...Object.values(QA_LINES), ...SCORES.map(([, methods]) => methods)].flat().map(([id]) => id).map(id => [id, []]));
   for (const [p] of readyEntities()) {
     const ecf = doc.ecf[p];
     what.ecf.push({ p, ok: !!ecf, name: 'ECF score' });
@@ -634,8 +634,8 @@ function qaItems() {
         const typed = FIELDS[metric.kind].some(k => value[k] !== undefined);
         // two numbers giving a share are only filled in with both; n/a alone is not enough
         const numbers = metric.kind === 'share' ? value.bad !== undefined && value.good !== undefined : typed;
-        what.metrics.push({ p, r, m: mid, ok: numbers || !!value.colour, numbers, name: metric.name });
-        add('numbers', numbers, metric.name);
+        what.metrics.push({ p, r, m: mid, ok: numbers, name: metric.name });   // data: a colour alone does not count
+        what.colours.push({ p, r, m: mid, ok: !!value.colour, name: metric.name });
         if (calculated && value.colour) add('agree', calculated === value.colour, metric.name);
         const total = doc.controls[r];
         if (isControls(metric) && total !== undefined && typed) {
@@ -762,8 +762,8 @@ function deviations(chosen) {
     el('p', { className: 'hint', textContent: LINE_HINT }));
 }
 
-// The detail of the metrics line: first a cross-section per metric, then every metric of every risk
-function metricDetail(items) {
+// The detail of the metrics and colours lines: first a cross-section per metric, then every metric of every risk
+function metricDetail(items, title) {
   const entities = readyEntities();
   const total = own => el('td', { className: 'link', textContent: percent(own) });
   // both tables end with the percentage per entity
@@ -780,16 +780,16 @@ function metricDetail(items) {
     const tr = el('tr', { className: i ? '' : 'first' }, i ? null : el('td', { textContent: risk, rowSpan: all.length }), el('td', { textContent: metric.name }),
       entities.map(([p]) => {
         const item = own.find(x => x.p === p);
-        return el('td', { className: item.ok ? 'link' : 'link missing', textContent: item.numbers ? '✓' : item.ok ? '○' : '✗' });
+        return el('td', { className: item.ok ? 'link' : 'link missing', textContent: item.ok ? '✓' : '✗' });
       }), total(own));
     tr.dataset.cell = `${r} ${m}`;
     return tr;
   }));
   return el('section', { id: 'qa-detail' },
-    el('h2', { textContent: 'Metrics filled in, per metric' }), table(['Metric'], perMetric),
+    el('h2', { textContent: `${title}, per metric` }), table(['Metric'], perMetric),
     el('p', { className: 'hint', textContent: 'Over all risks the metric is ticked for. Hover over a cell to see which risks are missing it.' }),
-    el('h2', { textContent: 'Metrics filled in, per risk' }), table(['Risk', 'Metric'], perRisk),
-    el('p', { className: 'hint', textContent: '✓ numbers filled in. ○ only a reported colour, no numbers (counts as filled in). ✗ missing.' }));
+    el('h2', { textContent: `${title}, per risk` }), table(['Risk', 'Metric'], perRisk),
+    el('p', { className: 'hint', textContent: '✓ filled in. ✗ missing.' }));
 }
 
 let qaLine = 'metrics';
@@ -817,7 +817,7 @@ function qaView() {
     ...bestFit(what),
     el('section', { id: 'qa-summary' }, el('table', {}, body),
       el('p', { className: 'hint', textContent: 'Click a line for the layer below it. A dependency of - (none or unknown) counts as not filled in.' })),
-    qaLine === 'metrics' ? metricDetail(what.metrics) : qaDetail(qaLine, title[0].toUpperCase() + title.slice(1), what[qaLine]),
+    ['metrics', 'colours'].includes(qaLine) ? metricDetail(what[qaLine], qaLine === 'metrics' ? 'Metrics with data' : 'Reported colours') : qaDetail(qaLine, title[0].toUpperCase() + title.slice(1), what[qaLine]),
   ];
 }
 
@@ -835,7 +835,7 @@ function managementView() {
   };
   const row = (name, p) => {
     const tr = el('tr', { className: p ? '' : 'total' }, el('td', { textContent: name }),
-      [what.numbers, common.items].map(all => figure(p ? all.filter(i => i.p === p) : all)));
+      [what.metrics, common.items].map(all => figure(p ? all.filter(i => i.p === p) : all)));
     tr.dataset.entity = p ?? 'total';
     return tr;
   };
