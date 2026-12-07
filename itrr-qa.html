@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>ITRR-QA</title>
+<style>
+  body { font: 14px/1.4 "Segoe UI", system-ui, sans-serif; margin: 0; color: #1c2430; background: #f5f6f8; }
+  header { display: flex; gap: 8px; align-items: center; padding: 10px 20px; background: #fff; border-bottom: 1px solid #d9dde3; }
+  header h1 { font-size: 16px; margin: 0 16px 0 0; }
+  #file { margin-left: auto; color: #5b6472; }
+  main { padding: 20px; }
+  button, input, select { font: inherit; }
+  button { padding: 4px 12px; border: 1px solid #c3c9d2; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:disabled { opacity: .35; cursor: default; }
+  button.on { background: #1c2430; border-color: #1c2430; color: #fff; }
+  input, select { padding: 3px 6px; border: 1px solid #c3c9d2; border-radius: 4px; }
+  input.bad { border-color: #c62828; background: #fdecea; }
+  input.num { width: 68px; }
+  table { border-collapse: collapse; background: #fff; margin-top: 12px; }
+  th, td { border: 1px solid #d9dde3; padding: 6px 8px; text-align: left; vertical-align: middle; white-space: nowrap; }
+  th { background: #eceef2; font-weight: 600; }
+  th small { display: block; font-weight: 400; color: #5b6472; }
+  .G { background: #2e7d32 !important; border-color: #2e7d32 !important; color: #fff !important; }
+  .Y { background: #fdd835 !important; border-color: #fdd835 !important; color: #1c2430 !important; }
+  .A { background: #ef8c00 !important; border-color: #ef8c00 !important; color: #1c2430 !important; }
+  .R { background: #c62828 !important; border-color: #c62828 !important; color: #fff !important; }
+  td.stack input { display: block; margin: 2px 0; }
+  td.none { color: #8a929e; }
+  small.tally { display: block; color: #5b6472; }
+  small.tally.ok { color: #2e7d32; }
+  small.tally.off { color: #c62828; font-weight: 600; }
+  nav { display: flex; flex-wrap: wrap; gap: 4px; }
+  nav + nav { margin-top: 10px; }
+  section { margin-bottom: 28px; }
+  th:not(:first-child) { white-space: normal; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  td.link { text-align: center; }
+  #qa-summary td button { border: 0; background: none; text-align: left; width: 100%; }
+  #qa-summary td button.on { background: #1c2430; color: #fff; }
+  .bar { display: inline-block; width: 160px; height: 10px; margin-right: 6px; border-radius: 5px; background: #e3e6eb; overflow: hidden; }
+  .bar span { display: block; height: 100%; background: #2563eb; }
+  #net-all { margin-top: 28px; }
+  .explain { margin: 28px 0 0; max-width: 1100px; }
+  .explain td { white-space: normal; vertical-align: top; }
+  .explain td:first-child { white-space: nowrap; }
+  tr.ecf td, tr.total td { border-top: 3px solid #1c2430; font-weight: 600; }
+  tr.method td, tr.method.total td { font-weight: 400; }
+  #entry td.link { min-width: 110px; }
+  #summary td, #net-all td { height: 28px; }
+  #summary td.link, #net-all td.link { min-width: 90px; font-weight: 600; }
+  #summary td.own { font-weight: 400; }
+  #overview { margin-top: 28px; }
+  #overview td { height: 28px; padding-top: 3px; padding-bottom: 3px; }
+  #overview td.link { min-width: 70px; font-weight: 600; }
+  .hint { color: #5b6472; margin: 4px 0; }
+  .add { margin-top: 8px; display: flex; gap: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ITRR-QA</h1>
+  <button id="tab-overview">Overview</button>
+  <button id="tab-fill">Fill in</button>
+  <button id="tab-qa">QA</button>
+  <button id="tab-setup">Setup</button>
+  <span id="file"></span>
+  <button id="reopen" hidden></button>
+  <button id="open">Open</button>
+  <button id="save">Save</button>
+</header>
+<main id="main"></main>
+
+<script>
+'use strict';
+
+/* ---------- YAML: only the subset this page writes (from the Risk app) ---------- */
+const BAD_KEYS = ['__proto__', 'constructor', 'prototype'];
+const yv = v => typeof v === 'string' ? JSON.stringify(v) : String(v);
+const toYaml = (obj, ind = 0) => Object.entries(obj).map(([k, v]) => {
+  const key = ' '.repeat(ind) + k + ':';
+  if (Array.isArray(v)) return `${key} [${v.map(yv).join(', ')}]`;
+  if (v && typeof v === 'object') return Object.keys(v).length ? `${key}\n${toYaml(v, ind + 2)}` : `${key} {}`;
+  return `${key} ${yv(v)}`;
+}).join('\n');
+
+function scalar(s) {
+  s = s.trim();
+  if (s.length > 1 && s.startsWith('"') && s.endsWith('"')) return JSON.parse(s);
+  if (s.length > 1 && s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
+  return s !== '' && !isNaN(Number(s)) ? Number(s) : s;
+}
+function parseYaml(text) {
+  const root = {}, stack = [{ ind: -1, obj: root }];
+  for (const raw of text.replace(/^﻿/, '').split(/\r?\n/)) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    const m = raw.match(/^( *)([A-Za-z0-9_]+):(.*)$/);
+    if (!m || BAD_KEYS.includes(m[2])) throw new Error('Invalid line: ' + raw);
+    const ind = m[1].length, key = m[2], val = m[3].trim();
+    while (stack[stack.length - 1].ind >= ind) stack.pop();
+    const parent = stack[stack.length - 1].obj;
+    if (val === '' || val === '{}') { parent[key] = {}; if (val === '') stack.push({ ind, obj: parent[key] }); }
+    else if (val.startsWith('[') && val.endsWith(']')) parent[key] = val.slice(1, -1).split(',').map(scalar);
+    else parent[key] = scalar(val);
+  }
+  return root;
+}
+
+/* ---------- the data ---------- */
+const HEADER = '# ITRR-QA data, written by itrr-qa.html\n';
+const COLOURS = { G: 'Green', Y: 'Yellow', A: 'Amber', R: 'Red' };
+const SSCS = ['SSC1', 'SSC2'];
+const DEPENDENCY = { high: 'High', medium: 'Medium', low: 'Low' };   // not stored: none or unknown (-)
+const newDoc = () => ({
+  app: 'itrr-qa',
+  version: 1,
+  metrics: {
+    M1: { name: 'Control effectiveness', kind: 'share', parts: ['effective', 'ineffective'], limits: [0, 20, 40] },
+    M2: { name: 'Issues (Critical and High)', kind: 'count', limits: [2, 5, 10] },
+    M3: { name: 'Risk acceptances', kind: 'count', limits: [0, 2, 5] },
+  },
+  risks: {},
+  entities: { SSC1: 'SSC1', SSC2: 'SSC2' },
+  ssc: { SSC1: 'SSC1', SSC2: 'SSC2' },   // ssc[role] = the entity that is that service provider
+  values: {},   // values[risk][party] = { <metric>: { good, bad, na, count, percent, colour }, score }
+  dependency: {},   // dependency[risk][entity] = { SSC1: 'low' | 'medium' | 'high', SSC2: ... }
+  ecf: {},   // ecf[entity] = G, Y, A or R
+  controls: {},   // controls[risk] = how many controls are linked to it
+  followSsc1: {},   // followSsc1[risk] = 'yes': the local score of every entity is that of SSC1
+  ecfDouble: {},   // ecfDouble[risk] = 'yes': counts double in ECF method 1
+  unlinked: {},   // unlinked[risk] = the metrics that do not apply to it; everything else is linked
+});
+
+const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const isCount = v => Number.isInteger(v) && v >= 0;
+const isPercent = v => Number.isFinite(v) && v >= 0 && v <= 100;
+const KINDS = ['count', 'percent', 'share', 'choice'];   // choice: a percentage that is either green or red
+const GREEN_OR_RED = { green: 'min', threshold: 100 };   // green when at least ('min') or at most ('max') the threshold
+const ascending = l => l.length === 3 && l.every(isCount) && l[0] < l[1] && l[1] < l[2];
+
+// A file that does not fit is refused as a whole, so Save can never overwrite it with less than it held
+function check(d) {
+  const need = (ok, what) => { if (!ok) throw new Error(what); };
+  need(d.app === 'itrr-qa' && d.version === 1, 'This is not an ITRR-QA data file.');
+  d.dependency ??= {};
+  need(isMap(d.dependency) && Object.values(d.dependency).every(r => isMap(r) && Object.values(r).every(e => isMap(e) && Object.values(e).every(v => v in DEPENDENCY))), '"dependency" is invalid.');
+  d.ecf ??= {};
+  need(isMap(d.ecf) && Object.values(d.ecf).every(v => v in COLOURS), '"ecf" must be G, Y, A or R per entity.');
+  d.controls ??= {};
+  need(isMap(d.controls) && Object.values(d.controls).every(isCount), '"controls" must be a whole number per risk.');
+  d.followSsc1 ??= {};
+  need(isMap(d.followSsc1), '"followSsc1" is invalid.');
+  d.ecfDouble ??= {};
+  need(isMap(d.ecfDouble), '"ecfDouble" is invalid.');
+  d.unlinked ??= {};   // a file from before metrics could be unlinked
+  need(isMap(d.unlinked) && Object.values(d.unlinked).every(Array.isArray), '"unlinked" is invalid.');
+  for (const k of ['metrics', 'risks', 'entities', 'values']) need(isMap(d[k]), `"${k}" is missing.`);
+  if (d.ssc === undefined) {   // a file from when SSC1 and SSC2 were fixed rows: they become entities, their values stay
+    d.entities = { SSC1: 'SSC1', SSC2: 'SSC2', ...d.entities };
+    d.ssc = { SSC1: 'SSC1', SSC2: 'SSC2' };
+  }
+  need(isMap(d.ssc), '"ssc" is invalid.');
+  for (const [id, m] of Object.entries(d.metrics)) {
+    need(isMap(m) && KINDS.includes(m.kind) && Array.isArray(m.limits) && ascending(m.limits), `Metric ${id} is invalid.`);
+    if (m.kind === 'choice') Object.assign(m, { ...GREEN_OR_RED, ...m });
+    need(m.kind !== 'choice' || (['min', 'max'].includes(m.green) && isPercent(m.threshold)), `Metric ${id} is invalid.`);
+    need(m.kind !== 'share' || (Array.isArray(m.parts) && m.parts.length === 2), `Metric ${id} needs two parts.`);
+  }
+  for (const [r, parties] of Object.entries(d.values)) {
+    need(isMap(parties), `The values of ${r} are invalid.`);
+    for (const [p, row] of Object.entries(parties)) {
+      need(isMap(row), `The values of ${r} / ${p} are invalid.`);
+      for (const [k, v] of Object.entries(row)) {
+        if (k === 'score' || k === 'net') need(v in COLOURS, `${r} / ${p}: "${k}" must be G, Y, A or R.`);
+        else if (k !== 'note') need(isMap(v) && Object.entries(v).every(([key, n]) => key === 'colour' ? n in COLOURS : key === 'percent' ? isPercent(n) : isCount(n)), `${r} / ${p} / ${k}: whole numbers of 0 or more, a percentage from 0 to 100, or a colour G, Y, A or R.`);
+      }
+    }
+  }
+  return d;
+}
+
+const isControls = metric => metric.kind === 'share' && metric.parts[0] === 'effective';
+
+// The colour of a metric from what was typed: null while something is missing, or when there are no controls at all
+function rate(metric, value = {}) {
+  if (metric.kind === 'choice') {
+    const { percent } = value;
+    if (percent === undefined) return null;
+    return { colour: (metric.green === 'min' ? percent >= metric.threshold : percent <= metric.threshold) ? 'G' : 'R', label: '' };
+  }
+  let n, label = '';
+  if (metric.kind === 'count') n = value.count;
+  else if (metric.kind === 'percent') n = value.percent;
+  else {
+    const { good, bad } = value;
+    if (good === undefined || bad === undefined || good + bad === 0) return null;
+    n = bad * 100 / (good + bad);
+    label = ` ${Math.ceil(bad * 1000 / (good + bad)) / 10}%`;   // rounded up, so it never reads as a lower colour
+  }
+  if (n === undefined) return null;
+  const i = metric.limits.findIndex(limit => n <= limit);
+  return { colour: 'GYAR'[i < 0 ? 3 : i], label };
+}
+
+/* ---------- state ---------- */
+let doc = newDoc(), saved = JSON.stringify(doc), handle = null, view = 'setup', riskId = null, entityId = null;
+const dirty = () => JSON.stringify(doc) !== saved;
+const rowOf = (r, p) => (doc.values[r] || {})[p] || {};
+const roleOf = id => SSCS.find(role => doc.ssc[role] === id);
+// On screen a service provider goes by the name of its entity; SSC1 / SSC2 only while none is ticked
+const sscName = role => doc.entities[doc.ssc[role]] ?? role;
+// For a risk marked in Setup, the local score of every other entity is the one of SSC1 (what they had stays in the file)
+const follows = (r, p) => !!doc.followSsc1[r] && !!doc.ssc.SSC1 && roleOf(p) !== 'SSC1';
+const scoreOf = (r, p) => rowOf(r, follows(r, p) ? doc.ssc.SSC1 : p).score;
+// SSC1 depends on no SSC, so its net score is its local score; every other net score is the one clicked
+const netOf = (r, p) => roleOf(p) === 'SSC1' ? rowOf(r, p).score : rowOf(r, p).net;
+const linked = (r, m) => !(doc.unlinked[r] || []).includes(m);
+function setLink(r, m, on) {
+  const off = (doc.unlinked[r] || []).filter(x => x !== m);
+  if (!on) off.push(m);
+  if (off.length) doc.unlinked[r] = off; else delete doc.unlinked[r];
+  status();
+}
+function setCell(r, p, key, value) {   // undefined removes it; empty rows and risks are not kept
+  const parties = doc.values[r] || {}, row = parties[p] || {};
+  if (value === undefined) delete row[key]; else row[key] = value;
+  if (Object.keys(row).length) parties[p] = row; else delete parties[p];
+  if (Object.keys(parties).length) doc.values[r] = parties; else delete doc.values[r];
+  status();
+}
+
+/* ---------- roll-up: metric colours to one risk colour ---------- */
+// [id, name, in one sentence, how it is calculated, result of the example]
+const METHODS = [
+  ['m1', 'Method 1: weighted average', 'Controls matter most: they count double, and the score is never better than they are.',
+    'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the metrics, control effectiveness twice; a half rounds to the worse colour. If control effectiveness is worse than the result, take its colour.', 'Yellow'],
+  ['m2', 'Method 2: average', 'Every metric is an equally important signal.',
+    'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the metrics, each counting once; a half rounds to the worse colour.', 'Amber'],
+  ['m3', 'Method 3: worst metric wins', 'One bad signal is enough.',
+    'Take the worst colour of all metrics.', 'Red'],
+];
+const METHODS_EXAMPLE = 'control effectiveness Green, issues Red, risk acceptances Amber';
+// The metric that weighs more: control effectiveness
+function leadingMetric() {
+  const all = Object.entries(doc.metrics);
+  return (all.find(([, m]) => isControls(m)) ?? all.find(([, m]) => /control effect/i.test(m.name)) ?? ['M1'])[0];
+}
+// Each method is worked out twice: from the calculated colours, and from the reported ones (calculated where none is reported)
+const BASES = [['calculated', 'calculated colours'], ['reported', 'reported colours']];
+// The colour each method gives on one basis. Empty: nothing to go on
+function rollUp(r, p, basis) {
+  const lead = leadingMetric();
+  const found = Object.entries(doc.metrics).filter(([mid]) => linked(r, mid)).map(([mid, metric]) => {
+    const value = rowOf(r, p)[mid] || {};
+    const colour = (basis === 'reported' ? value.colour : undefined) ?? rate(metric, value)?.colour;
+    return { lead: mid === lead, n: 'GYAR'.indexOf(colour ?? '-') };
+  }).filter(f => f.n >= 0);
+  return combine(found, METHODS);
+}
+// The three methods on a list of { n: 0 (Green) to 3 (Red), lead: counts double }
+function combine(found, methods) {
+  if (!found.length) return {};
+  const average = weight => Math.round(found.reduce((sum, f) => sum + f.n * weight(f), 0) / found.reduce((sum, f) => sum + weight(f), 0));
+  const floor = Math.max(0, ...found.filter(f => f.lead).map(f => f.n));   // the weighted average is never better than what counts double
+  const results = [Math.max(floor, average(f => f.lead ? 2 : 1)), average(() => 1), Math.max(...found.map(f => f.n))];
+  return Object.fromEntries(methods.map(([id], i) => [id, 'GYAR'[results[i]]]));
+}
+
+/* ---------- net score: local score, dependencies and SSC scores to one colour ---------- */
+// All three: the worst of the local score and the SSC scores that count, so a dependency never lowers the risk
+const NET_METHODS = [
+  ['n1', 'Method A: High only', 'If you rely heavily on an SSC, its risk is also yours.',
+    'The worst of the local score and the net score of every SSC with a High dependency. Medium and Low do not count.', 'Yellow'],
+  ['n2', 'Method B: by level', 'The more you rely on an SSC, the more of its risk you carry.',
+    'The worst of the local score, the net score of an SSC with a High dependency, and one step better than the net score of an SSC with a Medium dependency. Low does not count.', 'Amber'],
+  ['n3', 'Method C: any dependency', 'The weakest link counts, however small the reliance.',
+    'The worst of the local score and the net score of every SSC with a High, Medium or Low dependency.', 'Red'],
+];
+const NET_EXAMPLE = 'local score Green, High dependency on an SSC scoring Yellow, Medium dependency on an SSC scoring Red';
+// The colour each method gives. Empty: a score the method needs is missing
+function netMethods(r, p) {
+  const step = colour => 'GYAR'.indexOf(colour ?? '-');
+  const scores = level => SSCS.filter(role => role !== roleOf(p) && doc.ssc[role] && doc.dependency[r]?.[p]?.[role] === level)
+    .map(role => step(netOf(r, doc.ssc[role])));
+  const local = step(scoreOf(r, p)), high = scores('high'), medium = scores('medium'), low = scores('low');
+  const worst = list => list.every(n => n >= 0) ? 'GYAR'[Math.max(...list)] : undefined;
+  return {
+    n1: worst([local, ...high]),
+    n2: worst([local, ...high, ...medium.map(n => n > 0 ? n - 1 : n)]),
+    n3: worst([local, ...high, ...medium, ...low]),
+  };
+}
+
+/* ---------- ECF: the net risk scores of one entity to one colour ---------- */
+const ECF_METHODS = [
+  ['e1', 'ECF method 1: weighted average', 'Key risks matter most: they count double, and ECF is never better than they are.',
+    'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the net risk scores, a risk ticked "Double in ECF" in Setup twice; a half rounds to the worse colour. If a ticked risk is worse than the result, take its colour.', 'Yellow'],
+  ['e2', 'ECF method 2: average', 'Every risk is equally important.',
+    'Green = 0, Yellow = 1, Amber = 2, Red = 3. Average the net risk scores, each risk once; a half rounds to the worse colour.', 'Amber'],
+  ['e3', 'ECF method 3: worst risk wins', 'One bad risk is enough.',
+    'Take the worst net risk score of all risks.', 'Red'],
+];
+const ECF_EXAMPLE = 'a ticked risk Green, a second risk Red, a third risk Amber';
+// Risks without a net score are left out
+const ecfRollUp = p => combine(Object.keys(doc.risks).map(r => ({ lead: !!doc.ecfDouble[r], n: 'GYAR'.indexOf(netOf(r, p) ?? '-') })).filter(f => f.n >= 0), ECF_METHODS);
+
+/* ---------- screen ---------- */
+const byId = id => document.getElementById(id);
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.flat().filter(c => c !== null));
+  return node;
+}
+function status() {
+  byId('file').textContent = (handle ? handle.name : 'No file yet') + (dirty() ? ' · unsaved changes' : '');
+}
+
+function numberInput(value, title, onValue, percent = false) {
+  const input = el('input', { className: 'num', value: value ?? '', title, placeholder: title, inputMode: 'numeric' });
+  input.setAttribute('aria-label', title);
+  input.oninput = () => {
+    const t = input.value.trim().replace(',', '.');
+    const ok = t === '' || (percent ? /^\d+(\.\d*)?$/.test(t) && Number(t) <= 100 : /^\d+$/.test(t));
+    input.classList.toggle('bad', !ok);
+    onValue(ok && t !== '' ? Number(t) : undefined);
+  };
+  return input;
+}
+
+// One metric of one entity: the input fields under each other, the calculated colour, and the colour as reported
+function metricCells(r, p, mid, name) {
+  const metric = doc.metrics[mid];
+  const stored = () => rowOf(r, p)[mid] || {};
+  const calculated = el('td');
+  const total = isControls(metric) ? doc.controls[r] : undefined;
+  const tally = total === undefined ? null : el('small');
+  const paint = () => {
+    if (tally) {
+      const { na, bad, good } = stored(), empty = [na, bad, good].every(n => n === undefined);
+      const sum = (na ?? 0) + (bad ?? 0) + (good ?? 0);
+      tally.className = 'tally ' + (empty ? '' : sum === total ? 'ok' : 'off');
+      tally.textContent = empty ? `${total} controls` : `${sum === total ? '✓' : '⚠'} ${sum} of ${total} controls`;
+    }
+    const res = rate(metric, stored());
+    calculated.className = 'link ' + (res?.colour ?? 'none');
+    calculated.textContent = res ? COLOURS[res.colour] + (res.label && ` (${res.label.trim()})`) : 'None';
+  };
+  const set = (key, v) => {
+    const value = { ...stored() };
+    if (v === undefined) delete value[key]; else value[key] = v;
+    setCell(r, p, mid, Object.keys(value).length ? value : undefined);
+    paint();
+    paintMethods();
+  };
+  // n/a (not applicable controls) is noted, not counted in the share
+  const keys = { share: [['na', 'n/a'], ['bad', metric.parts?.[1]], ['good', metric.parts?.[0]]], count: [['count', 'number']], percent: [['percent', '%']], choice: [['percent', '%']] }[metric.kind];
+  const inputs = keys.map(([key, title]) => numberInput(stored()[key], title, n => set(key, n), key === 'percent'));
+  const reported = colourSelect(stored().colour, `${name}, ${metric.name}: reported`, v => set('colour', v), metric.kind === 'choice' ? ['G', 'R'] : undefined);
+  calculated.dataset.calc = mid;
+  reported.firstChild.dataset.reported = mid;
+  paint();
+  return [el('td', { className: 'stack' }, inputs, tally), calculated, reported];
+}
+
+// The methods in words, each with the same example
+function explain(title, methods, example) {
+  return el('section', { className: 'explain' }, el('h2', { textContent: title }),
+    el('table', {}, el('tr', {}, ['Method', 'In one sentence', 'How it is calculated', 'Example'].map(textContent => el('th', { textContent }))),
+      methods.map(([, ...texts]) => el('tr', {}, texts.map(textContent => el('td', { textContent }))))),
+    el('p', { className: 'hint', textContent: `Example: ${example}.` }));
+}
+
+// The entities to click on, on Fill in and Overview; both keep the same choice
+function entityBar() {
+  if (!doc.entities[entityId]) entityId = Object.keys(doc.entities)[0];
+  return el('nav', { id: 'entity' }, Object.entries(doc.entities).map(([p, name]) => {
+    const button = el('button', { textContent: name, className: p === entityId ? 'on' : '', onclick: () => { entityId = p; render(); } });
+    button.dataset.entity = p;
+    button.setAttribute('aria-pressed', p === entityId);
+    return button;
+  }));
+}
+// The method rows on Fill in follow what is typed and chosen above and below them
+function paintMethods() {
+  const score = rowOf(riskId, entityId).score;
+  BASES.forEach(([basis], i) => {
+    const results = rollUp(riskId, entityId, basis);
+    for (const tr of document.querySelectorAll('tr[data-method]')) {
+      const colour = results[tr.dataset.method], cell = tr.cells[2 + i];
+      cell.className = 'link ' + (colour ?? 'none');
+      cell.textContent = colour ? COLOURS[colour] + (colour === score ? ' ✓' : '') : 'None';
+    }
+  });
+}
+
+// The risks to click on
+function riskBar(id) {
+  return el('nav', { id }, Object.entries(doc.risks).map(([r, name]) => {
+    const button = el('button', { textContent: name, className: r === riskId ? 'on' : '', onclick: () => { riskId = r; render(); } });
+    button.dataset.risk = r;
+    button.setAttribute('aria-pressed', r === riskId);
+    return button;
+  }));
+}
+
+const colourCell = score => el('td', { className: 'link ' + (score ?? ''), textContent: COLOURS[score] ?? '–' });
+
+// The tables that follow from what is clicked and chosen above them
+function refresh() {
+  byId('overview').replaceWith(overview());
+  fit();
+}
+
+// Read only: every entity (down) by every risk (across), from the scores clicked above
+function overview() {
+  const risks = Object.entries(doc.risks);
+  const rows = Object.entries(doc.entities).map(([p, name]) => {
+    const tr = el('tr', {}, el('td', { textContent: name }), risks.map(([r]) => colourCell(scoreOf(r, p))));
+    tr.dataset.entity = p;
+    return tr;
+  });
+  return el('section', { id: 'overview' }, el('h2', { textContent: 'Local risk score, all risks' }),
+    el('table', {}, el('tr', {}, el('th', { textContent: 'Entity' }), risks.map(([, name]) => el('th', { textContent: name }))), rows));
+}
+
+function setDependency(r, p, role, level) {
+  const entities = doc.dependency[r] || {}, row = entities[p] || {};
+  if (level) row[role] = level; else delete row[role];
+  if (Object.keys(row).length) entities[p] = row; else delete entities[p];
+  if (Object.keys(entities).length) doc.dependency[r] = entities; else delete doc.dependency[r];
+  status();
+}
+
+// A cell with the dependency of an entity on an SSC for one risk, coloured by its level
+const DEPENDENCY_COLOUR = { high: 'R', medium: 'A', low: 'G' };
+function dependencySelect(r, p, role, title) {
+  const select = el('select', { title },
+    [['', '-'], ...Object.entries(DEPENDENCY)].map(([value, textContent]) => el('option', { value, textContent })));
+  select.value = doc.dependency[r]?.[p]?.[role] ?? '';
+  select.dataset.dep = `${r} ${p} ${role}`;
+  const td = el('td', {}, select);
+  select.onchange = () => { setDependency(r, p, role, select.value); render(); };   // the method columns follow
+  td.className = 'link ' + (DEPENDENCY_COLOUR[select.value] ?? '');
+  return td;
+}
+
+function fillView() {
+  const risks = Object.entries(doc.risks);
+  if (!risks.length || !Object.keys(doc.entities).length) return [el('p', { textContent: 'Open your data file, or start by adding risks and entities in Setup.' })];
+  if (!doc.risks[riskId]) riskId = risks[0][0];
+  const entities = entityBar();
+  const metrics = Object.entries(doc.metrics).filter(([mid]) => linked(riskId, mid));
+  // One entity and one risk: a row per metric, the local risk score at the bottom
+  const name = doc.entities[entityId];
+  const rows = metrics.map(([mid, metric]) => {
+    const tr = el('tr', {}, el('td', { textContent: metric.name }), metricCells(riskId, entityId, mid, name));
+    tr.dataset.row = mid;
+    return tr;
+  });
+  const followed = follows(riskId, entityId);
+  const score = followed ? colourCell(scoreOf(riskId, entityId))
+    : colourSelect(rowOf(riskId, entityId).score, `${name}: local risk score`, v => { setCell(riskId, entityId, 'score', v); paintMethods(); refresh(); });
+  score.dataset.key = 'score';
+  if (!followed) {
+    rows.push(...METHODS.map(([id, label, help], i) => {
+      const tr = el('tr', { className: i ? 'method' : 'method total' }, el('td', { textContent: label, title: help }), el('td'), el('td'), el('td'));
+      tr.dataset.method = id;
+      return tr;
+    }));
+  }
+  rows.push(el('tr', { className: 'total' }, el('td', { textContent: 'Local risk score' }),
+    el('td', { colSpan: 2, textContent: followed ? `same as ${sscName('SSC1')}` : '' }), score));
+  const body = el('tbody', {}, rows);
+  body.dataset.party = entityId;
+  const head = el('tr', {}, ['Metric', 'Value', 'Calculated', 'Reported'].map(textContent => el('th', { textContent })));
+
+  return [
+    entities,
+    riskBar('risk'),
+    el('table', { id: 'entry' }, el('thead', {}, head), body),
+    el('p', { className: 'hint', textContent: 'Calculated follows the numbers. Choose the colour and score as actually reported; where Reported is -, the calculated colour counts. In the method rows, ✓ marks a result equal to the local risk score.' }),
+    followed ? null : explain('The methods', METHODS, METHODS_EXAMPLE),
+    overview(),
+  ];
+}
+
+// A cell with a G / Y / A / R dropdown, in the chosen colour
+function colourSelect(value, title, onChange, colours = Object.keys(COLOURS)) {
+  const select = el('select', { title }, ['', ...colours].map(c => el('option', { value: c, textContent: COLOURS[c] ?? '-' })));
+  select.value = colours.includes(value) ? value : '';
+  const td = el('td', { className: 'link ' + select.value }, select);
+  select.onchange = () => {
+    td.classList.remove(...Object.keys(COLOURS));
+    if (select.value) td.classList.add(select.value);
+    onChange(select.value || undefined);
+  };
+  return td;
+}
+
+// The last row of the net score matrix: one ECF score per entity, chosen by hand
+function ecfRow(entities) {
+  const tr = el('tr', { className: 'ecf' }, el('td', { textContent: 'ECF score' }), entities.map(([p, name]) => {
+    const td = colourSelect(doc.ecf[p], `ECF score of ${name}`, value => {
+      if (value) doc.ecf[p] = value; else delete doc.ecf[p];
+      render();   // the method rows follow
+    });
+    td.firstChild.dataset.ecf = p;
+    return td;
+  }));
+  return tr;
+}
+
+// Above the ECF score: what each method gives per entity
+function ecfMethodRows(entities) {
+  return ECF_METHODS.map(([id, label, why], i) => {
+    const tr = el('tr', { className: i ? 'method' : 'method total' }, el('td', { textContent: label, title: why }), entities.map(([p]) => {
+      const colour = ecfRollUp(p)[id];
+      return el('td', { className: 'link ' + (colour ?? 'none'), textContent: colour ? COLOURS[colour] + (colour === doc.ecf[p] ? ' ✓' : '') : 'None' });
+    }));
+    tr.dataset.ecfMethod = id;
+    return tr;
+  });
+}
+
+// The Overview page: one entity, all risks
+function entityView() {
+  const entities = Object.entries(doc.entities), risks = Object.entries(doc.risks);
+  if (!entities.length || !risks.length) return [el('p', { textContent: 'Open your data file, or start by adding risks and entities in Setup.' })];
+  const bar = entityBar(), own = roleOf(entityId);
+  const head = ['Risk', 'Local risk score', ...SSCS.flatMap(role => [`${sscName(role)} dependency`, `${sscName(role)} net score`]), 'Net risk score'];
+  const rows = risks.map(([r, name]) => {
+    const tr = el('tr', {}, el('td', { textContent: name }), colourCell(scoreOf(r, entityId)), SSCS.flatMap(role => {
+      if (own === 'SSC1' || own === role) return [el('td', { className: 'link own', textContent: 'n/a', colSpan: 2 })];
+      return [dependencySelect(r, entityId, role, `${name}: dependency on ${sscName(role)}`), colourCell(netOf(r, doc.ssc[role]))];
+    }));
+    // the net score is chosen here; that of SSC1 follows its local score
+    if (own === 'SSC1') tr.append(colourCell(netOf(r, entityId)));
+    else {
+      const td = colourSelect(rowOf(r, entityId).net, `Net risk score, ${name}`, value => { setCell(r, entityId, 'net', value); render(); });
+      td.firstChild.dataset.net = r;
+      tr.append(td);
+      const net = rowOf(r, entityId).net, results = netMethods(r, entityId);
+      for (const [id] of NET_METHODS) {
+        const colour = results[id];
+        const cell = el('td', { className: 'link ' + (colour ?? 'none'), textContent: colour ? COLOURS[colour] + (colour === net ? ' ✓' : '') : 'None' });
+        cell.dataset.method = id;
+        tr.append(cell);
+      }
+    }
+    tr.dataset.risk = r;
+    return tr;
+  });
+  return [bar,
+    el('table', { id: 'summary' }, el('tr', {}, head.map(textContent => el('th', { textContent })),
+      own === 'SSC1' ? null : NET_METHODS.map(([, textContent, title]) => el('th', { textContent, title }))), rows),
+    el('p', { className: 'hint', textContent: 'Choose the dependencies and the net risk score here; the scores are filled in under Fill in. A dependency of - means none or unknown. In the method columns, ✓ marks a result equal to the net risk score; the methods are explained below.' }),
+    own === 'SSC1' ? null : explain('The dependency methods', NET_METHODS, NET_EXAMPLE),
+    el('section', { id: 'net-all' }, el('h2', { textContent: 'Net risk score, all entities' }),
+      el('table', {}, el('tr', {}, el('th', { textContent: 'Risk' }), entities.map(([, name]) => el('th', { textContent: name }))),
+        risks.map(([r, name]) => {
+          const tr = el('tr', {}, el('td', { textContent: name }), entities.map(([p]) => colourCell(netOf(r, p))));
+          tr.dataset.risk = r;
+          return tr;
+        }),
+        ecfMethodRows(entities), ecfRow(entities))),
+    explain('The ECF methods', ECF_METHODS, ECF_EXAMPLE)];
+}
+
+// QA in layers: totals first, then per entity and risk for the chosen line, then names in the tooltip
+const QA_LINES = {
+  Completeness: [['metrics', 'Metrics'],
+    ['local', 'Local risk scores'], ['net', 'Net risk scores'], ['dependency', 'Dependencies'], ['ecf', 'ECF scores']],
+  Consistency: [['agree', 'Reported colour equals calculated'], ['controls', 'Control counts add up']],
+  'Equals the local score, from reported colours': METHODS.map(([id, label]) => [id, label]),
+  'Equals the net score': NET_METHODS.map(([id, label]) => [id, label]),
+  'Equals the ECF score': ECF_METHODS.map(([id, label]) => [id, label]),
+};
+const FIELDS = { share: ['na', 'bad', 'good'], count: ['count'], percent: ['percent'], choice: ['percent'] };
+
+// Every item that can be filled in or checked: what[line] = [{ p, r, ok, name, diff }]
+// diff, on method lines: steps the reported score is above (+) or below (-) what the method gives
+function qaItems() {
+  const what = Object.fromEntries(Object.values(QA_LINES).flat().map(([id]) => [id, []]));
+  for (const p of Object.keys(doc.entities)) {
+    const ecf = doc.ecf[p];
+    what.ecf.push({ p, ok: !!ecf, name: 'ECF score' });
+    for (const [id, colour] of Object.entries(ecfRollUp(p))) {
+      if (ecf) what[id].push({ p, ok: colour === ecf, name: `method gives ${COLOURS[colour]}, reported ${COLOURS[ecf]}`, diff: 'GYAR'.indexOf(ecf) - 'GYAR'.indexOf(colour) });
+    }
+    for (const r of Object.keys(doc.risks)) {
+      const add = (line, ok, name, diff) => what[line].push({ p, r, ok, name, diff });
+      for (const [mid, metric] of Object.entries(doc.metrics)) {
+        if (!linked(r, mid)) continue;
+        const value = rowOf(r, p)[mid] || {}, calculated = rate(metric, value)?.colour;
+        const numbers = FIELDS[metric.kind].some(k => value[k] !== undefined);
+        add('metrics', numbers || !!value.colour, metric.name);
+        if (calculated && value.colour) add('agree', calculated === value.colour, metric.name);
+        const total = doc.controls[r];
+        if (isControls(metric) && total !== undefined && numbers) {
+          add('controls', FIELDS.share.reduce((sum, k) => sum + (value[k] ?? 0), 0) === total, metric.name);
+        }
+      }
+      if (!follows(r, p)) {   // a followed score is filled in once, at SSC1
+        const reported = rowOf(r, p).score;
+        add('local', !!reported, 'local risk score');
+        for (const [id, colour] of Object.entries(rollUp(r, p, 'reported'))) {
+          if (reported) add(id, colour === reported, `method gives ${COLOURS[colour]}, reported ${COLOURS[reported]}`, 'GYAR'.indexOf(reported) - 'GYAR'.indexOf(colour));
+        }
+      }
+      if (roleOf(p) !== 'SSC1') {
+        const net = rowOf(r, p).net;
+        add('net', !!net, 'net risk score');
+        for (const [id, colour] of Object.entries(netMethods(r, p))) {
+          if (net && colour) add(id, colour === net, `method gives ${COLOURS[colour]}, reported ${COLOURS[net]}`, 'GYAR'.indexOf(net) - 'GYAR'.indexOf(colour));
+        }
+        for (const role of SSCS) {
+          if (roleOf(p) !== role && doc.ssc[role]) add('dependency', !!doc.dependency[r]?.[p]?.[role], `dependency on ${sscName(role)}`);
+        }
+      }
+    }
+  }
+  return what;
+}
+
+const count = items => items.filter(i => i.ok).length;
+const percent = items => items.length ? `${Math.floor(count(items) * 100 / items.length)}%` : '–';   // 100% only when all are
+
+// A cell of the second layer: the percentage, darker when higher; the tooltip names what is not there
+function shareCell(items) {
+  const td = el('td', { className: 'link', textContent: percent(items) });
+  if (items.length) td.style.background = `rgba(37, 99, 235, ${(count(items) / items.length * 0.3).toFixed(2)})`;
+  td.title = [...new Set(items.filter(i => !i.ok).map(i => i.name))].join(', ');
+  return td;
+}
+
+function qaDetail(line, title, items) {
+  const perRisk = !line.startsWith('e');   // ECF lines have one item per entity
+  const risks = perRisk ? Object.entries(doc.risks) : [[undefined, 'ECF score']];
+  const rows = Object.entries(doc.entities).map(([p, name]) => {
+    const own = items.filter(i => i.p === p);
+    const tr = el('tr', {}, el('td', { textContent: name }), risks.map(([r]) => shareCell(own.filter(i => i.r === r))),
+      el('td', { className: 'link', textContent: percent(own) }));
+    tr.dataset.entity = p;
+    return tr;
+  });
+  rows.push(el('tr', { className: 'total' }, el('td', { textContent: 'Total' }),
+    risks.map(([r]) => el('td', { className: 'link', textContent: percent(items.filter(i => i.r === r)) })),
+    el('td', { className: 'link', textContent: percent(items) })));
+  return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${title}: per entity${perRisk ? ' and risk' : ''}` }),
+    el('table', {}, el('tr', {}, ['Entity', ...risks.map(([, name]) => name), 'Total'].map(textContent => el('th', { textContent }))), rows),
+    el('p', { className: 'hint', textContent: 'Hover over a cell to see which ones are not.' }));
+}
+
+let qaLine = 'metrics';
+function qaView() {
+  const what = qaItems();
+  const entities = Object.entries(doc.entities);
+  const perEntity = group => group.startsWith('Equals');   // the method groups also show the deviations and each entity
+  const body = Object.entries(QA_LINES).flatMap(([group, lines]) => [
+    el('tr', {}, [group, { Completeness: 'Filled in', Consistency: 'OK' }[group] ?? 'Same', 'Out of', '', ...(perEntity(group) ? ['Reported higher risk', 'Reported lower risk', ...entities.map(([, name]) => name)] : [])]
+      .map(textContent => el('th', { textContent }))),
+    ...lines.map(([id, label]) => {
+      const items = what[id];
+      const bar = el('span', { className: 'bar' }, el('span'));
+      bar.firstChild.style.width = items.length ? percent(items) : '0';
+      const button = el('button', { textContent: label, className: qaLine === id ? 'on' : '', onclick: () => { qaLine = id; render(); } });
+      const tr = el('tr', {}, el('td', {}, button),
+        el('td', { className: 'link', textContent: count(items) }), el('td', { className: 'link', textContent: items.length }),
+        el('td', {}, bar, ` ${percent(items)}`),
+        perEntity(group) ? [
+          ...[1, -1].map(side => el('td', { className: 'link', textContent: items.filter(i => Math.sign(i.diff) === side).length })),
+          ...entities.map(([p]) => shareCell(items.filter(i => i.p === p))),
+        ] : null);
+      tr.dataset.line = id;
+      return tr;
+    }),
+  ]);
+  const title = Object.values(QA_LINES).flat().find(([id]) => id === qaLine)[1];
+  return [
+    el('section', { id: 'qa-summary' }, el('table', {}, body),
+      el('p', { className: 'hint', textContent: 'Click a line for the layer below it. A dependency of - (none or unknown) counts as not filled in.' })),
+    qaDetail(qaLine, title[0].toUpperCase() + title.slice(1), what[qaLine]),
+  ];
+}
+
+const nextId = (map, prefix) => prefix + (Math.max(0, ...Object.keys(map).map(k => Number(k.slice(prefix.length)) || 0)) + 1);
+
+function removeButton(what, name, apply) {
+  return el('button', { textContent: 'Remove', onclick: () => {
+    if (!confirm(`Remove ${what} "${name}" and everything filled in for it?`)) return;
+    apply();
+    render();
+  } });
+}
+// The order in the file is the order on screen
+function moveButtons(key, id, index, all) {
+  return [[-1, '↑', 'Move up'], [1, '↓', 'Move down']].map(([step, textContent, title]) => {
+    const button = el('button', { textContent, title, disabled: !all[index + step], onclick: () => {
+      const entries = Object.entries(doc[key]);
+      entries.splice(index + step, 0, ...entries.splice(index, 1));
+      doc[key] = Object.fromEntries(entries);
+      render();
+    } });
+    button.dataset.move = id + title;
+    return button;
+  });
+}
+function nameInput(id, value, onName) {
+  const input = el('input', { value, size: 40 });
+  input.setAttribute('aria-label', 'name');
+  input.oninput = () => {
+    onName(input.value);
+    document.querySelectorAll(`[data-name="${id}"]`).forEach(e => e.textContent = input.value);
+    status();
+  };
+  return input;
+}
+function addRow(placeholder, onAdd, ...extra) {
+  const input = el('input', { placeholder, size: 40 });
+  const add = () => {
+    const name = input.value.trim();
+    if (!name) return input.focus();
+    onAdd(name);
+    render();
+    document.querySelector(`input[placeholder="${placeholder}"]`).focus();
+  };
+  input.onkeydown = e => { if (e.key === 'Enter') add(); };
+  return el('div', { className: 'add' }, input, extra, el('button', { textContent: 'Add', onclick: add }));
+}
+
+// One entity per role and one role per entity: ticking moves it
+function sscBox(id, role) {
+  const box = el('input', { type: 'checkbox', checked: doc.ssc[role] === id, title: `Service provider ${SSCS.indexOf(role) + 1}`, onchange: () => {
+    if (box.checked) {
+      for (const other of SSCS) if (doc.ssc[other] === id) delete doc.ssc[other];
+      doc.ssc[role] = id;
+    } else delete doc.ssc[role];
+    render();
+  } });
+  box.dataset.ssc = `${id} ${role}`;
+  return el('td', { className: 'link' }, box);
+}
+
+function followHead() {
+  const name = el('span', { textContent: sscName('SSC1') });
+  if (doc.ssc.SSC1) name.dataset.name = doc.ssc.SSC1;   // follows renaming
+  return el('th', {}, 'Local score = ', name);
+}
+function followBox(id) {
+  const box = el('input', { type: 'checkbox', checked: !!doc.followSsc1[id], title: `Local score is that of ${sscName('SSC1')}`, onchange: () => {
+    if (box.checked) doc.followSsc1[id] = 'yes'; else delete doc.followSsc1[id];
+    status();
+  } });
+  box.dataset.follow = id;
+  return el('td', { className: 'link' }, box);
+}
+
+function doubleBox(id) {
+  const box = el('input', { type: 'checkbox', checked: !!doc.ecfDouble[id], title: 'Counts double in ECF method 1', onchange: () => {
+    if (box.checked) doc.ecfDouble[id] = 'yes'; else delete doc.ecfDouble[id];
+    status();
+  } });
+  box.dataset.double = id;
+  return el('td', { className: 'link' }, box);
+}
+
+function listSection(title, key, prefix, what, drop) {
+  const rows = Object.entries(doc[key]).map(([id, name], index, all) => el('tr', {},
+    key === 'entities' ? el('td', {}, moveButtons(key, id, index, all)) : null,
+    el('td', {}, nameInput(id, name, v => doc[key][id] = v)),
+    key === 'entities' ? SSCS.map(role => sscBox(id, role)) : null,
+    key === 'risks' ? el('td', {}, numberInput(doc.controls[id], 'controls', n => {
+      if (n === undefined) delete doc.controls[id]; else doc.controls[id] = n;
+      status();
+    })) : null,
+    key === 'risks' ? followBox(id) : null,
+    key === 'risks' ? doubleBox(id) : null,
+    el('td', {}, removeButton(what, name, () => { delete doc[key][id]; drop(id); }))));
+  return el('section', {}, el('h2', { textContent: title }),
+    key === 'entities' ? el('p', { className: 'hint', textContent: 'Tick the two service providers: the first column depends on no other, the second can depend on the first.' }) : null,
+    rows.length ? el('table', {},
+      key === 'risks' ? el('tr', {}, el('th', { textContent: 'Risk' }), el('th', { textContent: 'Controls' }), followHead(), el('th', { textContent: 'Double in ECF' }), el('th')) : null,
+      key === 'entities' ? el('tr', {}, ['Order', 'Entity', ...SSCS, ''].map(t => {
+        const th = el('th', { textContent: SSCS.includes(t) ? sscName(t) : t });
+        if (doc.ssc[t]) th.dataset.name = doc.ssc[t];   // follows renaming
+        return th;
+      })) : null,
+      rows) : null,
+    addRow(`New ${what}`, name => doc[key][nextId(doc[key], prefix)] = name));
+}
+
+// Numbers typed as a number or as a percentage move along when they fit; anything else stays in the file for switching back
+function setKind(id, kind) {
+  const metric = doc.metrics[id], from = metric.kind;
+  metric.kind = kind;
+  if (kind === 'share') metric.parts ??= ['OK', 'not OK'];
+  if (kind === 'choice') Object.assign(metric, { ...GREEN_OR_RED, ...metric });
+  const key = k => k === 'choice' ? 'percent' : k;   // the field a type keeps its number in
+  if (from === 'share' || kind === 'share' || key(from) === key(kind)) return;
+  for (const parties of Object.values(doc.values)) {
+    for (const row of Object.values(parties)) {
+      const value = row[id], n = value?.[key(from)];
+      if (n === undefined || !(key(kind) === 'percent' ? isPercent(n) : isCount(n))) continue;
+      value[key(kind)] = n;
+      delete value[key(from)];
+    }
+  }
+}
+
+// For a green-or-red metric: which percentages are green; all others are red
+function greenRule(id, metric) {
+  const side = el('select', { title: 'Green when', onchange: () => { metric.green = side.value; status(); } },
+    el('option', { value: 'min', textContent: 'at least' }), el('option', { value: 'max', textContent: 'at most' }));
+  side.value = metric.green;
+  side.dataset.green = id;
+  const input = numberInput(metric.threshold, 'threshold', n => {
+    input.classList.toggle('bad', n === undefined);
+    if (n !== undefined) { metric.threshold = n; status(); }
+  }, true);
+  return el('td', { colSpan: 3 }, 'Green when ', side, ' ', input, ' %, otherwise Red');
+}
+
+function metricsSection() {
+  const rows = Object.entries(doc.metrics).map(([id, m], index, all) => {
+    const move = moveButtons('metrics', id, index, all);
+    const inputs = m.limits.map((limit, i) => {
+      const title = ['Green up to', 'Yellow up to', 'Amber up to'][i];
+      return numberInput(limit, title, () => {
+        const next = inputs.map(x => /^\d+$/.test(x.value.trim()) ? Number(x.value) : -1);
+        const ok = ascending(next);
+        inputs.forEach(x => x.classList.toggle('bad', !ok));
+        if (ok) { m.limits = next; status(); }
+      });
+    });
+    const type = el('select', { onchange: () => { setKind(id, type.value); render(); } },
+      el('option', { value: 'count', textContent: 'a number' }),
+      el('option', { value: 'percent', textContent: 'a percentage' }),
+      el('option', { value: 'share', textContent: `two numbers (share ${m.parts?.[1] ?? 'not OK'})` }),
+      el('option', { value: 'choice', textContent: 'a percentage: green or red' }));
+    type.value = m.kind;
+    type.dataset.type = id;
+    return el('tr', {},
+      el('td', {}, move),
+      el('td', {}, nameInput(id, m.name, v => m.name = v)),
+      el('td', {}, type),
+      m.kind === 'choice' ? greenRule(id, m) : inputs.map(i => el('td', {}, i)),
+      el('td', {}, removeButton('metric', m.name, () => {
+        delete doc.metrics[id];
+        for (const r of Object.keys(doc.unlinked)) setLink(r, id, true);
+        for (const r of Object.keys(doc.values)) for (const p of Object.keys(doc.values[r])) setCell(r, p, id, undefined);
+      })));
+  });
+  const kind = el('select', {},
+    el('option', { value: 'count', textContent: 'a number' }),
+    el('option', { value: 'percent', textContent: 'a percentage' }),
+    el('option', { value: 'share', textContent: 'two numbers (share not OK)' }),
+    el('option', { value: 'choice', textContent: 'a percentage: green or red' }));
+  kind.setAttribute('aria-label', 'kind of metric');
+  return el('section', {}, el('h2', { textContent: 'Metrics' }),
+    el('p', { className: 'hint', textContent: 'Change a name, type or limit right here. Limits are included in their colour; above "Amber up to" is Red. They must go up: Green < Yellow < Amber.' }),
+    el('table', {},
+      el('tr', {}, ['Order', 'Metric', 'Measured as', 'Green up to', 'Yellow up to', 'Amber up to', ''].map(t => el('th', { textContent: t }))),
+      rows),
+    addRow('New metric', name => {
+      doc.metrics[nextId(doc.metrics, 'M')] = kind.value === 'share'
+        ? { name, kind: 'share', parts: ['OK', 'not OK'], limits: [0, 20, 40] }
+        : { name, kind: kind.value, limits: kind.value === 'percent' ? [0, 20, 40] : [0, 2, 5], ...(kind.value === 'choice' ? GREEN_OR_RED : {}) };
+    }, kind));
+}
+
+function linkSection() {
+  const risks = Object.entries(doc.risks), metrics = Object.entries(doc.metrics);
+  if (!risks.length || !metrics.length) return null;
+  const label = (tag, id, text) => {
+    const cell = el(tag, { textContent: text });
+    cell.dataset.name = id;
+    return cell;
+  };
+  const rows = risks.map(([r, riskName]) => el('tr', {}, label('td', r, riskName), metrics.map(([m, metric]) => {
+    const box = el('input', { type: 'checkbox', checked: linked(r, m), title: `${riskName}: ${metric.name}` });
+    box.dataset.risk = r;
+    box.dataset.metric = m;
+    box.onchange = () => setLink(r, m, box.checked);
+    return el('td', { className: 'link' }, box);
+  })));
+  return el('section', {}, el('h2', { textContent: 'Metrics per risk' }),
+    el('p', { className: 'hint', textContent: 'Untick a metric that does not apply to a risk. Numbers already typed are kept.' }),
+    el('table', {}, el('tr', {}, el('th', { textContent: 'Risk' }), metrics.map(([m, metric]) => label('th', m, metric.name))), rows));
+}
+
+function setupView() {
+  return [
+    listSection('Risks', 'risks', 'R', 'risk', id => { delete doc.values[id]; delete doc.unlinked[id]; delete doc.dependency[id]; delete doc.controls[id]; delete doc.followSsc1[id]; delete doc.ecfDouble[id]; }),
+    listSection('Entities', 'entities', 'E', 'entity', id => {
+      const role = roleOf(id);
+      if (role) delete doc.ssc[role];
+      delete doc.ecf[id];
+      for (const r of Object.keys(doc.dependency)) for (const s of SSCS) setDependency(r, id, s, '');
+      for (const r of Object.keys(doc.values)) {
+        delete doc.values[r][id];
+        if (!Object.keys(doc.values[r]).length) delete doc.values[r];
+      }
+    }),
+    metricsSection(),
+    linkSection(),
+  ];
+}
+
+// A table wider than its space in the window is scaled down until it fits
+function fit() {
+  for (const table of byId('main').querySelectorAll('table')) {
+    const box = table.parentElement, style = getComputedStyle(box);
+    const room = box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    table.style.zoom = '';
+    // zoomed content does not shrink exactly in proportion, so measure again and correct
+    for (let zoom = 1, i = 0; i < 5; i++) {
+      const width = table.getBoundingClientRect().width;
+      if (width <= room) break;
+      zoom = Math.floor(zoom * room / width * 1000) / 1000;
+      table.style.zoom = zoom;
+    }
+  }
+}
+
+function render() {
+  const views = { fill: fillView, overview: entityView, qa: qaView, setup: setupView };
+  byId('main').replaceChildren(...views[view]().filter(Boolean));
+  for (const name of Object.keys(views)) byId(`tab-${name}`).className = view === name ? 'on' : '';
+  if (view === 'fill') paintMethods();
+  status();
+  fit();
+}
+
+/* ---------- the file ---------- */
+const TYPES = [{ description: 'YAML', accept: { 'text/yaml': ['.yaml', '.yml'] } }];
+const noAccess = () => {
+  if (window.showOpenFilePicker) return false;
+  alert('This browser cannot read and write files. Open this page in Edge or Chrome.');
+  return true;
+};
+// Only which file was last used is remembered (its handle), never its data
+const memory = (mode, fn) => new Promise((resolve, reject) => {
+  const db = indexedDB.open('itrr-qa', 1);
+  db.onupgradeneeded = () => db.result.createObjectStore('kv');
+  db.onerror = () => reject(db.error);
+  db.onsuccess = () => {
+    try {
+      const tx = db.result.transaction('kv', mode), request = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onerror = () => reject(tx.error);
+    } catch (e) { reject(e); }
+  };
+});
+function use(h) {   // from now on this is the file
+  handle = h;
+  byId('reopen').hidden = true;
+  memory('readwrite', s => s.put(h, 'handle')).catch(() => {});
+}
+async function load(h) {
+  const next = check(parseYaml(await (await h.getFile()).text()));
+  doc = next; saved = JSON.stringify(doc); riskId = null;
+  view = Object.keys(doc.risks).length ? 'fill' : 'setup';
+  use(h);
+  render();
+}
+// After a refresh: read the last file again, or offer it with one click when the browser wants that click first
+async function reopen() {
+  const h = await memory('readonly', s => s.get('handle')).catch(() => null);
+  if (!h || handle || dirty()) return;
+  const read = () => load(h).catch(e => alert(`${h.name} was not opened.
+
+${e.message}`));
+  if (await h.queryPermission({ mode: 'read' }) === 'granted') return read();
+  const button = byId('reopen');
+  button.textContent = `Reopen ${h.name}`;
+  button.hidden = false;
+  button.onclick = async () => {
+    if (dirty() && !confirm('You have unsaved changes. Opening a file discards them. Continue?')) return;
+    if (await h.requestPermission({ mode: 'readwrite' }) === 'granted') await read();
+  };
+}
+async function open() {
+  if (noAccess()) return;
+  if (dirty() && !confirm('You have unsaved changes. Opening a file discards them. Continue?')) return;
+  try {
+    const [h] = await showOpenFilePicker({ types: TYPES });
+    await load(h);
+  } catch (e) {
+    if (e.name !== 'AbortError') alert('The file was not opened.\n\n' + e.message);
+  }
+}
+async function save() {
+  if (noAccess()) return;
+  try {
+    const target = handle || await showSaveFilePicker({ suggestedName: 'itrr-qa.yaml', types: TYPES });
+    const write = { mode: 'readwrite' };
+    if (await target.queryPermission(write) !== 'granted' && await target.requestPermission(write) !== 'granted') throw new Error('No permission to write to the file.');
+    const json = JSON.stringify(doc), text = HEADER + toYaml(doc) + '\n';
+    const w = await target.createWritable();
+    await w.write(text);
+    await w.close();
+    saved = json;
+    use(target);
+    status();
+  } catch (e) {
+    if (e.name !== 'AbortError') alert('NOT saved.\n\n' + e.message);
+  }
+}
+
+byId('open').onclick = open;
+byId('save').onclick = save;
+byId('tab-fill').onclick = () => { view = 'fill'; render(); };
+byId('tab-setup').onclick = () => { view = 'setup'; render(); };
+byId('tab-overview').onclick = () => { view = 'overview'; render(); };
+byId('tab-qa').onclick = () => { view = 'qa'; render(); };
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); }
+});
+window.addEventListener('beforeunload', e => { if (dirty()) { e.preventDefault(); e.returnValue = ''; } });
+window.addEventListener('resize', fit);
+render();
+reopen();
+</script>
+</body>
+</html>
