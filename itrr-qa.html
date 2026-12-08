@@ -601,7 +601,7 @@ function entityView() {
 // QA in layers: totals first, then per entity and risk for the chosen line, then names in the tooltip
 const QA_LINES = {
   Completeness: [['metrics', 'Metrics with data'], ['colours', 'Reported colours'],
-    ['local', 'Local risk scores'], ['net', 'Net risk scores'], ['dependency', 'Dependencies'], ['ecf', 'ECF scores']],
+    ['local', 'Local risk scores'], ['net', 'Net risk scores'], ['ecf', 'ECF scores']],
   Consistency: [['agree', 'Reported colour equals calculated'], ['controls', 'Control counts add up']],
 };
 const SCORES = [['Local risk score', METHODS], ['Net risk score', NET_METHODS], ['ECF score', ECF_METHODS]];
@@ -636,10 +636,14 @@ function qaItems() {
         const numbers = metric.kind === 'share' ? value.bad !== undefined && value.good !== undefined : typed;
         what.metrics.push({ p, r, m: mid, ok: numbers, name: metric.name });   // data: a colour alone does not count
         what.colours.push({ p, r, m: mid, ok: !!value.colour, name: metric.name });
-        if (calculated && value.colour) add('agree', calculated === value.colour, metric.name);
+        if (calculated && value.colour) {
+          what.agree.push({ p, r, m: mid, ok: calculated === value.colour, name: `calculated ${COLOURS[calculated]}, reported ${COLOURS[value.colour]}`,
+            diff: 'GYAR'.indexOf(value.colour) - 'GYAR'.indexOf(calculated) });
+        }
         const total = doc.controls[r];
         if (isControls(metric) && total !== undefined && typed) {
-          add('controls', FIELDS.share.reduce((sum, k) => sum + (value[k] ?? 0), 0) === total, metric.name);
+          const diff = FIELDS.share.reduce((sum, k) => sum + (value[k] ?? 0), 0) - total;
+          what.controls.push({ p, r, ok: !diff, name: `adds up to ${total + diff}, expected ${total}`, diff });
         }
       }
       if (!follows(r, p)) {   // a followed score is filled in once, at SSC1
@@ -654,9 +658,6 @@ function qaItems() {
         add('net', !!net, 'net risk score');
         for (const [id, colour] of Object.entries(netMethods(r, p))) {
           if (net && colour && hasMetrics(r)) add(id, colour === net, `method gives ${COLOURS[colour]}, reported ${COLOURS[net]}`, 'GYAR'.indexOf(net) - 'GYAR'.indexOf(colour));
-        }
-        for (const role of SSCS) {
-          if (roleOf(p) !== role && doc.ssc[role]) add('dependency', !!doc.dependency[r]?.[p]?.[role], `dependency on ${sscName(role)}`);
         }
       }
     }
@@ -677,38 +678,20 @@ function shareCell(items) {
 
 // Per entity how many are not in line with a method, and per risk whether scored higher (red) or lower (green)
 const LINE_HINT = 'Higher (red): scored as a higher risk than the method gives, so stricter. Lower (green): scored as a lower risk, so more optimistic. ✓ is in line, – nothing to compare. Hover a cell for the colours.';
+function lineCell(item) {
+  const [colour, text] = !item ? ['none', '–'] : item.diff > 0 ? ['R', 'Higher'] : item.diff < 0 ? ['G', 'Lower'] : ['', '✓'];
+  return el('td', { className: 'link ' + colour, textContent: text, title: item && !item.ok ? item.name : '' });
+}
 function lineTable(items, perRisk) {
   const columns = perRisk ? Object.entries(doc.risks).filter(([r]) => hasMetrics(r)) : [[undefined, 'ECF score']];
   const rows = readyEntities().map(([p, name]) => {
     const own = items.filter(i => i.p === p);
     const tr = el('tr', {}, el('td', { textContent: name }), el('td', { className: 'link', textContent: own.length ? own.length - count(own) : '–' }),
-      columns.map(([r]) => {
-        const item = own.find(i => i.r === r);
-        const [colour, text] = !item ? ['none', '–'] : item.diff > 0 ? ['R', 'Higher'] : item.diff < 0 ? ['G', 'Lower'] : ['', '✓'];
-        return el('td', { className: 'link ' + colour, textContent: text, title: item && !item.ok ? item.name : '' });
-      }));
+      columns.map(([r]) => lineCell(own.find(i => i.r === r))));
     tr.dataset.entity = p;
     return tr;
   });
   return el('table', {}, el('tr', {}, ['Entity', 'Not in line', ...columns.map(([, name]) => name)].map(textContent => el('th', { textContent }))), rows);
-}
-
-function qaDetail(line, title, items) {
-  const perRisk = !line.startsWith('e');   // ECF lines have one item per entity
-  const risks = perRisk ? Object.entries(doc.risks) : [[undefined, 'ECF score']];
-  const rows = readyEntities().map(([p, name]) => {
-    const own = items.filter(i => i.p === p);
-    const tr = el('tr', {}, el('td', { textContent: name }), risks.map(([r]) => shareCell(own.filter(i => i.r === r))),
-      el('td', { className: 'link', textContent: percent(own) }));
-    tr.dataset.entity = p;
-    return tr;
-  });
-  rows.push(el('tr', { className: 'total' }, el('td', { textContent: 'Total' }),
-    risks.map(([r]) => el('td', { className: 'link', textContent: percent(items.filter(i => i.r === r)) })),
-    el('td', { className: 'link', textContent: percent(items) })));
-  return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${title}: per entity${perRisk ? ' and risk' : ''}` }),
-    el('table', {}, el('tr', {}, ['Entity', ...risks.map(([, name]) => name), 'Total'].map(textContent => el('th', { textContent }))), rows),
-    el('p', { className: 'hint', textContent: 'Hover over a cell to see which ones are not.' }));
 }
 
 // The three methods of one score against what was reported, best first: most the same, then the smallest difference
@@ -762,33 +745,89 @@ function deviations(chosen) {
     el('p', { className: 'hint', textContent: LINE_HINT }));
 }
 
-// The detail of the metrics and colours lines: first a cross-section per metric, then every metric of every risk
-function metricDetail(items, title) {
+// Details with the entities across: a percentage cell, a ✓/✗/– cell, and a table ending with the percentage per entity
+const totalCell = items => el('td', { className: 'link', textContent: percent(items) });
+const numberCell = textContent => el('td', { className: 'link', textContent });
+const tickCell = item => el('td', { className: !item ? 'link none' : item.ok ? 'link' : 'link missing', textContent: !item ? '–' : item.ok ? '✓' : '✗' });
+// first: the headings before the entities; times: how often per entity, in the column before the entities
+function entityTable(first, rows, items, times) {
   const entities = readyEntities();
-  const total = own => el('td', { className: 'link', textContent: percent(own) });
-  // both tables end with the percentage per entity
-  const table = (first, rows) => el('table', {}, el('tr', {}, [...first, ...entities.map(([, name]) => name), 'Total'].map(textContent => el('th', { textContent }))), rows,
-    el('tr', { className: 'total' }, el('td', { textContent: 'Total', colSpan: first.length }), entities.map(([p]) => total(items.filter(i => i.p === p))), total(items)));
-  const perMetric = Object.entries(doc.metrics).map(([m, metric]) => {
-    const own = items.filter(i => i.m === m).map(i => ({ ...i, name: doc.risks[i.r] }));   // the tooltip names the risks
-    const tr = el('tr', {}, el('td', { textContent: metric.name }), entities.map(([p]) => shareCell(own.filter(i => i.p === p))), total(own));
-    tr.dataset.metric = m;
+  return el('table', {}, el('tr', {}, [...first, ...entities.map(([, name]) => name), 'Total'].map(textContent => el('th', { textContent }))), rows,
+    el('tr', { className: 'total' }, el('td', { textContent: 'Total', colSpan: times === undefined ? first.length : 1 }), times === undefined ? null : numberCell(times),
+      entities.map(([p]) => totalCell(items.filter(i => i.p === p))), totalCell(items)));
+}
+
+// The local and net risk score lines: one score per risk and entity
+const SCORE_HINTS = { local: '– follows SSC1: filled in there.', net: '– no net score: SSC1 depends on no other SSC.' };
+function scoreDetail(items, title, hint) {
+  const rows = Object.entries(doc.risks).map(([r, risk]) => {
+    const own = items.filter(i => i.r === r);
+    const tr = el('tr', {}, el('td', { textContent: risk }), readyEntities().map(([p]) => tickCell(own.find(i => i.p === p))), totalCell(own));
+    tr.dataset.risk = r;
     return tr;
   });
-  const perRisk = Object.entries(doc.risks).flatMap(([r, risk]) => Object.entries(doc.metrics).filter(([m]) => linked(r, m)).map(([m, metric], i, all) => {
+  return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${title}, per risk` }), entityTable(['Risk'], rows, items),
+    el('p', { className: 'hint', textContent: `✓ filled in. ✗ missing. ${hint}` }));
+}
+
+// The ECF scores line: one score per entity
+function ecfDetail(items, title) {
+  const row = el('tr', {}, el('td', { textContent: 'ECF score' }), readyEntities().map(([p]) => tickCell(items.find(i => i.p === p))), totalCell(items));
+  return el('section', { id: 'qa-detail' }, el('h2', { textContent: title }),
+    el('table', {}, el('tr', {}, ['', ...readyEntities().map(([, name]) => name), 'Total'].map(textContent => el('th', { textContent }))), row),
+    el('p', { className: 'hint', textContent: '✓ filled in. ✗ missing.' }));
+}
+
+// A row per risk and metric ticked for it, with a cell per entity
+function metricRows(items, cell) {
+  return Object.entries(doc.risks).flatMap(([r, risk]) => Object.entries(doc.metrics).filter(([m]) => linked(r, m)).map(([m, metric], i, all) => {
     const own = items.filter(x => x.r === r && x.m === m);
     const tr = el('tr', { className: i ? '' : 'first' }, i ? null : el('td', { textContent: risk, rowSpan: all.length }), el('td', { textContent: metric.name }),
-      entities.map(([p]) => {
-        const item = own.find(x => x.p === p);
-        return el('td', { className: item.ok ? 'link' : 'link missing', textContent: item.ok ? '✓' : '✗' });
-      }), total(own));
+      readyEntities().map(([p]) => cell(own.find(x => x.p === p))), totalCell(own));
     tr.dataset.cell = `${r} ${m}`;
     return tr;
   }));
+}
+
+// The reported colour against the calculated one, metric by metric
+function agreeDetail(items, title) {
+  return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${title}, per risk` }),
+    entityTable(['Risk', 'Metric'], metricRows(items, lineCell), items),
+    el('p', { className: 'hint', textContent: 'Higher (red): reported as a higher risk than the numbers give. Lower (green): reported as a lower risk, so more optimistic. ✓ the same. – nothing to compare: the numbers or the reported colour are missing. Hover a cell for the colours.' }));
+}
+
+// Control counts against the number of controls of the risk in Setup: ✓, or how many too few or too many
+function controlsDetail(items, title) {
+  const metrics = Object.keys(doc.metrics).filter(m => isControls(doc.metrics[m]));
+  const rows = Object.entries(doc.risks).filter(([r]) => doc.controls[r] !== undefined && metrics.some(m => linked(r, m))).map(([r, risk]) => {
+    const own = items.filter(i => i.r === r);
+    const tr = el('tr', {}, el('td', { textContent: risk }), numberCell(doc.controls[r]),
+      readyEntities().map(([p]) => {
+        const item = own.find(i => i.p === p);
+        if (!item || item.ok) return tickCell(item);
+        return el('td', { className: 'link R', textContent: item.diff > 0 ? `+${item.diff}` : `−${-item.diff}`, title: item.name });
+      }), totalCell(own));
+    tr.dataset.risk = r;
+    return tr;
+  });
+  return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${title}, per risk` }), entityTable(['Risk', 'Controls'], rows, items),
+    el('p', { className: 'hint', textContent: '✓ ineffective, effective and n/a add up to Controls. −2 or +1 (red): that many too few or too many. – no counts filled in. A risk without a number of controls in Setup is not listed.' }));
+}
+
+// The detail of the metrics and colours lines: first a cross-section per metric, then every metric of every risk
+function metricDetail(items, title) {
+  const entities = readyEntities();
+  const perMetric = Object.entries(doc.metrics).map(([m, metric]) => {
+    const own = items.filter(i => i.m === m).map(i => ({ ...i, name: doc.risks[i.r] }));   // the tooltip names the risks
+    const tr = el('tr', {}, el('td', { textContent: metric.name }), numberCell(own.length / entities.length),
+      entities.map(([p]) => shareCell(own.filter(i => i.p === p))), totalCell(own));
+    tr.dataset.metric = m;
+    return tr;
+  });
   return el('section', { id: 'qa-detail' },
-    el('h2', { textContent: `${title}, per metric` }), table(['Metric'], perMetric),
-    el('p', { className: 'hint', textContent: 'Over all risks the metric is ticked for. Hover over a cell to see which risks are missing it.' }),
-    el('h2', { textContent: `${title}, per risk` }), table(['Risk', 'Metric'], perRisk),
+    el('h2', { textContent: `${title}, per metric` }), entityTable(['Metric', 'Times per entity'], perMetric, items, items.length / entities.length),
+    el('p', { className: 'hint', textContent: 'Times per entity: once for each risk the metric is ticked for; 100% means all of them are filled in. Hover over a cell to see which risks are missing it.' }),
+    el('h2', { textContent: `${title}, per risk` }), entityTable(['Risk', 'Metric'], metricRows(items, tickCell), items),
     el('p', { className: 'hint', textContent: '✓ filled in. ✗ missing.' }));
 }
 
@@ -816,8 +855,12 @@ function qaView() {
     readyNote(),
     ...bestFit(what),
     el('section', { id: 'qa-summary' }, el('table', {}, body),
-      el('p', { className: 'hint', textContent: 'Click a line for the layer below it. A dependency of - (none or unknown) counts as not filled in.' })),
-    ['metrics', 'colours'].includes(qaLine) ? metricDetail(what[qaLine], qaLine === 'metrics' ? 'Metrics with data' : 'Reported colours') : qaDetail(qaLine, title[0].toUpperCase() + title.slice(1), what[qaLine]),
+      el('p', { className: 'hint', textContent: 'Click a line for the layer below it.' })),
+    ['metrics', 'colours'].includes(qaLine) ? metricDetail(what[qaLine], title)
+      : SCORE_HINTS[qaLine] ? scoreDetail(what[qaLine], title, SCORE_HINTS[qaLine])
+      : qaLine === 'ecf' ? ecfDetail(what.ecf, title)
+      : qaLine === 'agree' ? agreeDetail(what.agree, title)
+      : controlsDetail(what.controls, title),
   ];
 }
 
