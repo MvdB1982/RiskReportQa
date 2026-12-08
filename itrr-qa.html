@@ -262,13 +262,11 @@ function leadingMetric() {
 const LEVEL_WEIGHTS = { high: { weight: 3, floor: 'yes' }, medium: { weight: 2 }, low: { weight: 1 } };
 const OWN_WEIGHT = 3;   // the weight of the own local score in the net score
 const weightOf = id => doc.weights[id] ?? LEVEL_WEIGHTS[id] ?? (id === leadingMetric() ? { weight: 2, floor: 'yes' } : { weight: 1 });
-// Each method is worked out twice: from the calculated colours, and from the reported ones (calculated where none is reported)
-const BASES = [['calculated', 'calculated colours'], ['reported', 'reported colours']];
-// The colour each method gives on one basis. Empty: nothing to go on
-function rollUp(r, p, basis) {
+// The colour each method gives from the reported colours (calculated where none is reported). Empty: nothing to go on
+function rollUp(r, p) {
   const found = Object.entries(doc.metrics).filter(([mid]) => linked(r, mid)).map(([mid, metric]) => {
     const value = rowOf(r, p)[mid] || {};
-    const colour = (basis === 'reported' ? value.colour : undefined) ?? rate(metric, value)?.colour;
+    const colour = value.colour ?? rate(metric, value)?.colour;
     return { ...weightOf(mid), n: 'GYAR'.indexOf(colour ?? '-') };
   }).filter(f => f.n >= 0);
   return combine(found, METHODS);
@@ -403,14 +401,12 @@ function entityBar() {
 // The method rows on Fill in follow what is typed and chosen above and below them
 function paintMethods() {
   const score = rowOf(riskId, entityId).score;
-  BASES.forEach(([basis], i) => {
-    const results = rollUp(riskId, entityId, basis);
-    for (const tr of document.querySelectorAll('tr[data-method]')) {
-      const colour = results[tr.dataset.method], cell = tr.cells[2 + i];
-      cell.className = 'link ' + (colour ?? 'none');
-      cell.textContent = colour ? COLOURS[colour] + (colour === score ? ' ✓' : '') : 'None';
-    }
-  });
+  const results = rollUp(riskId, entityId);
+  for (const tr of document.querySelectorAll('tr[data-method]')) {
+    const colour = results[tr.dataset.method], cell = tr.cells[2];   // under Reported
+    cell.className = 'link ' + (colour ?? 'none');
+    cell.textContent = colour ? COLOURS[colour] + (colour === score ? ' ✓' : '') : 'None';
+  }
 }
 
 // The risks to click on
@@ -483,7 +479,7 @@ function fillView() {
   score.dataset.key = 'score';
   if (!followed) {
     rows.push(...METHODS.map(([id, label, help], i) => {
-      const tr = el('tr', { className: i ? 'method' : 'method total' }, el('td', { textContent: label, title: help }), el('td'), el('td'), el('td'));
+      const tr = el('tr', { className: i ? 'method' : 'method total' }, el('td', { textContent: label, title: help }), el('td', { colSpan: 2 }), el('td'));
       tr.dataset.method = id;
       return tr;
     }));
@@ -498,7 +494,7 @@ function fillView() {
     entities,
     riskBar('risk'),
     el('table', { id: 'entry' }, el('thead', {}, head), body),
-    el('p', { className: 'hint', textContent: 'Calculated follows the numbers. Choose the colour and score as actually reported; where Reported is -, the calculated colour counts. In the method rows, ✓ marks a result equal to the local risk score.' }),
+    el('p', { className: 'hint', textContent: 'Calculated follows the numbers. Choose the colour and score as actually reported; where Reported is -, the calculated colour counts. The method rows work from the reported colours; ✓ marks a result equal to the local risk score.' }),
     followed ? null : explain('The methods', withWeights(METHODS, doc.metrics), METHODS_EXAMPLE),
     overview(),
   ];
@@ -649,7 +645,7 @@ function qaItems() {
       if (!follows(r, p)) {   // a followed score is filled in once, at SSC1
         const reported = rowOf(r, p).score;
         add('local', !!reported, 'local risk score');
-        for (const [id, colour] of Object.entries(rollUp(r, p, 'reported'))) {
+        for (const [id, colour] of Object.entries(rollUp(r, p))) {
           if (reported) add(id, colour === reported, `method gives ${COLOURS[colour]}, reported ${COLOURS[reported]}`, 'GYAR'.indexOf(reported) - 'GYAR'.indexOf(colour));
         }
       }
