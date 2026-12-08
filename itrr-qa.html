@@ -643,7 +643,7 @@ function qaItems() {
         const total = doc.controls[r];
         if (isControls(metric) && total !== undefined && typed) {
           const diff = FIELDS.share.reduce((sum, k) => sum + (value[k] ?? 0), 0) - total;
-          what.controls.push({ p, r, ok: !diff, name: `adds up to ${total + diff}, expected ${total}`, diff });
+          what.controls.push({ p, r, ok: !diff, name: `adds up to ${total + diff}, expected ${total}${value.na ? `, of which n/a ${value.na}` : ''}`, diff, na: value.na });
         }
       }
       if (!follows(r, p)) {   // a followed score is filled in once, at SSC1
@@ -804,14 +804,16 @@ function controlsDetail(items, title) {
     const tr = el('tr', {}, el('td', { textContent: risk }), numberCell(doc.controls[r]),
       readyEntities().map(([p]) => {
         const item = own.find(i => i.p === p);
-        if (!item || item.ok) return tickCell(item);
-        return el('td', { className: 'link R', textContent: item.diff > 0 ? `+${item.diff}` : `−${-item.diff}`, title: item.name });
+        if (!item || (item.ok && !item.na)) return tickCell(item);
+        // n/a is not wrong, but worth a look: amber when the counts do add up
+        const text = [item.diff > 0 ? `+${item.diff}` : item.diff < 0 ? `−${-item.diff}` : '', item.na ? `n/a ${item.na}` : ''].filter(Boolean).join(', ');
+        return el('td', { className: item.ok ? 'link A' : 'link R', textContent: text, title: item.name });
       }), totalCell(own));
     tr.dataset.risk = r;
     return tr;
   });
   return el('section', { id: 'qa-detail' }, el('h2', { textContent: `${title}, per risk` }), entityTable(['Risk', 'Controls'], rows, items),
-    el('p', { className: 'hint', textContent: '✓ ineffective, effective and n/a add up to Controls. −2 or +1 (red): that many too few or too many. – no counts filled in. A risk without a number of controls in Setup is not listed.' }));
+    el('p', { className: 'hint', textContent: '✓ ineffective, effective and n/a add up to Controls. −2 or +1 (red): that many too few or too many. n/a 2 (amber): they add up, but 2 controls are n/a. – no counts filled in. A risk without a number of controls in Setup is not listed.' }));
 }
 
 // The detail of the metrics and colours lines: first a cross-section per metric, then every metric of every risk
